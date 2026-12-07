@@ -113,8 +113,9 @@ def publish(repo, tag, commit, project, jar):
         require(release["prerelease"], "Existing draft is not marked as a prerelease")
         release_id = release["id"]
         verify_remote_tag(repo, tag, commit)
-        if missing:
-            gh("release", "upload", tag, "--repo", repo, *(str(asset) for asset in missing))
+        # Upload the JAR first so interrupted runs can recover its checksum from its bytes.
+        for asset in missing:
+            gh("release", "upload", tag, "--repo", repo, str(asset))
         release = find_release(repo, tag)
         require(release is not None and release["id"] == release_id and release["draft"] and release["prerelease"],
                 "Prerelease draft changed before publication")
