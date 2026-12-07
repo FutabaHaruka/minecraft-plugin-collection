@@ -2,11 +2,12 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PIXELMON_JAR="${1:?Usage: $0 /path/to/pixelmon-8.4.2.jar}"
-if [ ! -f "$ROOT/build/classes/cn/licry/breedconsume/service/BreedConsumeService.class" ]; then
-  "$ROOT/build-local.sh" "$PIXELMON_JAR" >/dev/null
-fi
-T="$ROOT/build/dual-power-plan-test"
-rm -rf "$T" && mkdir -p "$T"
+JAVAC="${JAVAC:-${JAVA_HOME:+$JAVA_HOME/bin/}javac}"
+JAVA="${JAVA:-${JAVA_HOME:+$JAVA_HOME/bin/}java}"
+mkdir -p "$ROOT/build"
+T="$(mktemp -d "$ROOT/build/dual-power-plan.XXXXXX")"
+trap 'rm -rf "$T"' EXIT
+BREED_BUILD_DIR="$T/plugin" bash "$ROOT/build-local.sh" "$PIXELMON_JAR" '' "$T/plugin.jar" >/dev/null
 cat > "$T/TestDualPowerPlan.java" <<'JAVA'
 import java.lang.reflect.*;
 import java.util.*;
@@ -49,5 +50,5 @@ public final class TestDualPowerPlan {
   }
 }
 JAVA
-javac --release 8 -encoding UTF-8 -cp "$ROOT/build/classes:$ROOT/build/stubs:$PIXELMON_JAR" -d "$T" "$T/TestDualPowerPlan.java"
-java -cp "$T:$ROOT/build/classes:$ROOT/build/stubs:$PIXELMON_JAR" TestDualPowerPlan
+"$JAVAC" -source 8 -target 8 -encoding UTF-8 -cp "$T/plugin/classes:$T/plugin/stubs:$PIXELMON_JAR" -d "$T" "$T/TestDualPowerPlan.java"
+"$JAVA" -cp "$T:$T/plugin/classes:$T/plugin/stubs:$PIXELMON_JAR" TestDualPowerPlan

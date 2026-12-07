@@ -2,9 +2,14 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PIXELMON_JAR="${1:?Usage: $0 /path/to/pixelmon-8.4.2.jar}"
-"$ROOT/build-local.sh" "$PIXELMON_JAR" >/dev/null
-TEST="$ROOT/build/TestDogCollarResolver.java"
-mkdir -p "$ROOT/build/test-classes"
+JAVAC="${JAVAC:-${JAVA_HOME:+$JAVA_HOME/bin/}javac}"
+JAVA="${JAVA:-${JAVA_HOME:+$JAVA_HOME/bin/}java}"
+mkdir -p "$ROOT/build"
+T="$(mktemp -d "$ROOT/build/dog-collar.XXXXXX")"
+trap 'rm -rf "$T"' EXIT
+BREED_BUILD_DIR="$T/plugin" bash "$ROOT/build-local.sh" "$PIXELMON_JAR" '' "$T/plugin.jar" >/dev/null
+TEST="$T/TestDogCollarResolver.java"
+mkdir "$T/test-classes"
 cat > "$TEST" <<'JAVA'
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -43,7 +48,7 @@ public final class TestDogCollarResolver {
     }
 }
 JAVA
-javac --release 8 -encoding UTF-8 \
-  -cp "$ROOT/build/classes:$ROOT/build/stubs:$PIXELMON_JAR" \
-  -d "$ROOT/build/test-classes" "$TEST"
-java -cp "$ROOT/build/test-classes:$ROOT/build/classes:$ROOT/build/stubs:$PIXELMON_JAR" TestDogCollarResolver
+"$JAVAC" -source 8 -target 8 -encoding UTF-8 \
+  -cp "$T/plugin/classes:$T/plugin/stubs:$PIXELMON_JAR" \
+  -d "$T/test-classes" "$TEST"
+"$JAVA" -cp "$T/test-classes:$T/plugin/classes:$T/plugin/stubs:$PIXELMON_JAR" TestDogCollarResolver

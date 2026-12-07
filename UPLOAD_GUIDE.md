@@ -1,39 +1,53 @@
-# GitHub 上传步骤
+# 构建与发布指南
 
-## 方案 A：一个总仓库（当前整理包就是这种结构）
+## 本地构建
 
-在 GitHub 新建空仓库，例如 `minecraft-plugin-collection`，不要勾选自动创建 README（本地已经有）。
-
-Windows PowerShell / Git Bash：
+在仓库根目录运行项目的 POSIX 构建脚本。五个 Bukkit 项目使用 JDK 8，Forge 项目使用 JDK 17。本地验证脚本需要 Python 3.11 或以上。
 
 ```bash
-cd Minecraft-Plugins-GitHub-Source
-git init
-git branch -M main
-git add .
-git commit -m "Initial import of Minecraft plugin sources"
-git remote add origin https://github.com/<你的用户名>/minecraft-plugin-collection.git
-git push -u origin main
+bash projects/CrownControl/build-offline.sh
+bash projects/MintControl/build-offline.sh
+bash projects/FakeCreativeGuard/build.sh
+RUN_TESTS=1 bash projects/HarukaExchange/build.sh
+bash projects/ImmortalersDelightRecipeFix/build.sh
+bash projects/BreedConsumeControl/build-local.sh /path/to/Pixelmon-1.12.2-8.4.2-universal.jar
 ```
 
-## 方案 B：每个插件一个仓库（更推荐长期维护）
-
-例如上传 `CrownControl`：
+这些命令使用各项目默认的部署文件名。可用与 CI 相同的验证器检查 JAR 并写入 SHA-256 文件。
 
 ```bash
-cd projects/CrownControl
-git init
-git branch -M main
-git add .
-git commit -m "Initial release: CrownControl rc8-p1"
-git remote add origin https://github.com/<你的用户名>/CrownControl.git
-git push -u origin main
+python3 ci/projects.py verify CrownControl projects/CrownControl/CrownControl-1.0.0-rc8-p1.jar
 ```
 
-然后对 MintControl、BreedConsumeControl 等重复执行。
+FakeCreativeGuard 的构建脚本使用 Spigot 和 ProtocolLib 的固定公开版本并校验 SHA-256。也可通过 `SPIGOT_JAR` 和 `PROTOCOLLIB_JAR` 指定哈希匹配的本地文件。BreedConsumeControl 的 CI 从 Pixelmon 官方 Modrinth 项目获取 Forge 1.12.2 的 8.4.2 文件，下载地址和 SHA-512 固定在工作流中。依赖获取、校验或编译失败时，可在对应矩阵项查看原因。其他项目继续构建。
 
-## JAR 发布
+## GitHub Actions
 
-源码仓库中不要直接长期堆积每个版本 JAR。编译好的 JAR 更适合作为 GitHub Release 附件。当前整理出的 JAR 在另一个本地包 `Minecraft-Plugins-Release-Assets-LOCAL-ONLY.zip` 中。
+PR、`main` 更新和手动运行在 GitHub 托管的 Ubuntu 上并行构建六项，其中 HarukaExchange 执行现有测试。验证对照运行时描述文件、构建声明、JAR 名称、入口类、类文件版本和源码资源。JAR 中出现编译存根、无对应项目源码的类或额外资源时构建失败。
 
-第三方衍生项目（Guild、PokeTask、AyCore、PokeDecompose、DailyStore、Pixelmon 补丁）在上传 Release 前必须先确认允许再分发。
+具备分发资格的 CrownControl、MintControl 和 ImmortalersDelightRecipeFix 在验证通过后上传 JAR 与 `.jar.sha256`。其余项目在该次运行的摘要中记录校验结果和 SHA-256，二进制产物供本地构建使用。分发资格见[项目索引](PROJECT_INDEX.md)。
+
+## 版本标签
+
+在 `main` 上确认变更已合入，使用 `<项目>-v<运行时版本>` 创建并推送该项目的标签。标签大小写和版本必须与项目及运行时描述一致，标签提交必须能从 `main` 到达。更新 `plugin.yml` 或 `mods.toml` 时，同时更新项目中存在的 `pom.xml` 或 `MANIFEST.MF` 版本声明。CrownControl 和 MintControl 子目录中的发布脚本属于原独立仓库，合集使用这里的标签流程。当前具备预发布资格的标签如下。
+
+- `CrownControl-v1.0.0-rc8-p1`
+- `MintControl-v1.0.0-rc17-p2`
+- `ImmortalersDelightRecipeFix-v1.1.0`
+
+例如，从已同步的 `main` 创建 CrownControl 标签。
+
+```bash
+git tag -a CrownControl-v1.0.0-rc8-p1 -m 'CrownControl 1.0.0-rc8-p1' origin/main
+git push origin refs/tags/CrownControl-v1.0.0-rc8-p1
+```
+
+标签推送只构建该项目。发布任务使用该次构建的 JAR 与校验文件，核对远端标签指向的提交，通过校验后发布预发布。预发布说明包含目标平台、依赖、源码提交和运行验证状态。正式发布以匹配环境的冷启动与核心功能验证为前提。
+
+重复运行时，工作流核对已有附件的 SHA-256 和新构建的 JAR 条目内容。ZIP 时间戳等容器元数据的差异不影响条目内容比对。工作流先上传 JAR，再上传校验文件。重跑时若草稿只有 JAR，会根据已有 JAR 补齐校验文件。内容冲突、草稿只剩与新 JAR 不匹配的校验文件、已发布版本缺少附件或标签指向变化时，任务失败并保留原有发布和附件。
+
+下载同一版本的 JAR 和校验文件后，在两者所在目录校验。
+
+```bash
+sha256sum -c CrownControl-1.0.0-rc8-p1.jar.sha256
+```

@@ -3,7 +3,10 @@
 *.jar
 target/
 build/
+build-offline/
+dist/
 out/
+__pycache__/
 .gradle/
 .idea/
 *.iml
@@ -14,5 +17,7 @@ Thumbs.db
 .vscode/
 
 # Local/private dependencies
+.plugin-deps/
+libs/
 libs-private/
 reference-jars/
