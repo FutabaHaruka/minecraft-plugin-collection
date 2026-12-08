@@ -25,7 +25,6 @@ jobs:
       matrix: ${{ steps.select.outputs.matrix }}
       project: ${{ steps.select.outputs.project }}
       jar: ${{ steps.select.outputs.jar }}
-      publish: ${{ steps.select.outputs.publish }}
       commit: ${{ steps.commit.outputs.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -106,8 +105,7 @@ jobs:
         env:
           JAR_NAME: ${{ steps.declare.outputs.jar }}
         run: python3 ci/projects.py verify "$PROJECT" "$RUNNER_TEMP/verified/$JAR_NAME"
-      - name: Upload verified MIT artifact
-        if: steps.declare.outputs.upload == 'true'
+      - name: Upload verified JAR and checksum
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: verified-${{ matrix.project }}
@@ -126,8 +124,7 @@ jobs:
     if: >-
       github.event_name == 'push' && github.ref_type == 'tag' &&
       github.repository == 'FutabaHaruka/minecraft-plugin-collection' &&
-      needs.plan.outputs.publish == 'true' &&
-      contains(fromJSON('["CrownControl","MintControl","ImmortalersDelightRecipeFix"]'), needs.plan.outputs.project)
+      needs.plan.outputs.project != ''
     needs: [plan, build]
     runs-on: ubuntu-24.04
     timeout-minutes: 10

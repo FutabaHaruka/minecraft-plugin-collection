@@ -11,17 +11,8 @@ from time import sleep
 from urllib.parse import quote
 from zipfile import BadZipFile, ZipFile
 
-from projects import PUBLISHABLE, checksum, packaged_files, require
-
-
-RELEASE_NOTES = {
-    "CrownControl": "Minecraft 1.12.2 · Bukkit/Forge hybrid (CatServer) · Pixelmon 8.x · Java 8. "
-                    "Optional integrations: Vault, PlayerPoints and PlaceholderAPI.",
-    "MintControl": "Minecraft 1.12.2 · Bukkit/Forge hybrid (CatServer) · Pixelmon 8.x · Java 8. "
-                   "Optional integrations: Vault, PlayerPoints and PlaceholderAPI.",
-    "ImmortalersDelightRecipeFix": "Minecraft 1.20.1 · Forge 47.x · Java 17. "
-                                  "Server-side patch for Immortalers Delight, which is an optional dependency.",
-}
+from projects import PROJECTS, checksum, packaged_files, require
+from release_notes import render_notes, source_verification
 
 
 def gh_api(route, *args, **kwargs):
@@ -71,7 +62,7 @@ def verify_draft(release):
 def verify_recovery_source(release, commit, hash_name):
     body = release.get("body") or ""
     source_lines = [line for line in body.splitlines() if line.startswith("Source commit:")]
-    require(source_lines == [f"Source commit: `{commit}`. Use `{hash_name}` to verify the JAR."],
+    require(source_lines == [source_verification(commit, hash_name)],
             "Draft release notes do not identify this source commit and checksum")
     # A draft created for an existing tag may record a branch as its target.
     target = release.get("target_commitish") or ""
@@ -156,12 +147,10 @@ def check_assets(repo, release, jar, scratch):
 
 
 def create_draft(repo, tag, commit, project, hash_name):
-    notes = (f"{RELEASE_NOTES[project]}\n\n"
-             "GitHub Actions verified the build, JAR metadata, Java bytecode and contents. "
-             "Server startup and gameplay validation are pending.\n\n"
-             f"Source commit: `{commit}`. Use `{hash_name}` to verify the JAR.\n")
+    notes = render_notes(project, commit, hash_name)
+    version = tag.removeprefix(f"{project}-v")
     release = api(f"repos/{repo}/releases", "-X", "POST", "-f", f"tag_name={tag}",
-                  "-f", f"target_commitish={commit}", "-f", f"name={tag}", "-f", f"body={notes}",
+                  "-f", f"target_commitish={commit}", "-f", f"name={project} {version}", "-f", f"body={notes}",
                   "-F", "draft=true", "-F", "prerelease=true", "-f", "make_latest=false")
     verify_release(release, tag)
     verify_draft(release)
@@ -171,7 +160,7 @@ def create_draft(repo, tag, commit, project, hash_name):
 def publish(repo, tag, commit, project, jar, release_id=None):
     require(re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+", repo) and repo.rsplit("/", 1)[-1] not in {".", ".."},
             "Expected a GitHub repository in OWNER/REPO format")
-    require(project in PUBLISHABLE and tag.startswith(f"{project}-v"), f"Project is not eligible for release: {tag}")
+    require(project in PROJECTS and tag.startswith(f"{project}-v"), f"Tag does not match a release project: {tag}")
     recovering = release_id is not None
     if not recovering:
         require(os.environ.get("GITHUB_EVENT_NAME") == "push" and os.environ.get("GITHUB_REF") == f"refs/tags/{tag}",
@@ -232,7 +221,7 @@ def main():
     parser.add_argument("repo")
     parser.add_argument("tag")
     parser.add_argument("commit")
-    parser.add_argument("project", choices=sorted(PUBLISHABLE))
+    parser.add_argument("project", choices=PROJECTS)
     parser.add_argument("jar", type=Path)
     parser.add_argument("--release-id", type=int, help="Recover an existing prerelease draft using its database ID")
     args = parser.parse_args()
