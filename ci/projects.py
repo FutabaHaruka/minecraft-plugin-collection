@@ -25,7 +25,6 @@ PROJECTS = {
 }
 MIT_LICENSE_FILES = {"CrownControl", "MintControl"}
 FORGE_PROJECT = "ImmortalersDelightRecipeFix"
-PUBLISHABLE = MIT_LICENSE_FILES | {FORGE_PROJECT}
 
 
 def require(condition, message):
@@ -108,8 +107,8 @@ def plan(event, ref_type, ref_name):
         expected = f"{project}-v{version}"
         require(ref_name == expected, f"Tag {ref_name!r} must exactly match {expected!r} from the descriptor")
         projects = matches
-        release = {"project": project, "jar": jar, "publish": str(project in PUBLISHABLE).lower()}
-        print(f"Tag {expected} selects {project}. Public release eligible: {release['publish']}.")
+        release = {"project": project, "jar": jar}
+        print(f"Tag {expected} selects {project}.")
     include = [{"project": project, "java": str(PROJECTS[project][2])} for project in projects]
     output(matrix=json.dumps({"include": include}), **release)
 
@@ -193,8 +192,7 @@ def verify(project, jar):
     checksum_path = jar.with_suffix(".jar.sha256")
     checksum_text = checksum(jar)
     checksum_path.write_bytes(checksum_text.encode("ascii"))
-    status = "MIT evidence verified; Actions artifact eligible" if project in PUBLISHABLE else "Build only; JAR upload disabled pending distribution rights"
-    summary = f"{project} {version} · `{jar.name}` · Java {java} · {status}\n\nSHA-256 `{checksum_text.split()[0]}`\n"
+    summary = f"{project} {version} · `{jar.name}` · Java {java} · JAR verified\n\nSHA-256 `{checksum_text.split()[0]}`\n"
     print(summary)
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as target:
@@ -218,7 +216,7 @@ def main():
         plan(args.event, args.ref_type, args.ref_name)
     elif args.command == "declare":
         version, jar = declaration(args.project)
-        output(version=version, jar=jar, upload=str(args.project in PUBLISHABLE).lower())
+        output(version=version, jar=jar)
     else:
         verify(args.project, args.jar)
 

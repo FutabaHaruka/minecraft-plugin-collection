@@ -25,15 +25,11 @@ FakeCreativeGuard 的构建脚本使用 Spigot 和 ProtocolLib 的固定公开�
 
 PR、`main` 更新和手动运行在 GitHub 托管的 Ubuntu 上并行构建六项，其中 HarukaExchange 执行现有测试。验证对照运行时描述文件、构建声明、JAR 名称、入口类、类文件版本和源码资源。JAR 中出现编译存根、无对应项目源码的类或额外资源时构建失败。
 
-具备分发资格的 CrownControl、MintControl 和 ImmortalersDelightRecipeFix 在验证通过后上传 JAR 与 `.jar.sha256`。其余项目在该次运行的摘要中记录校验结果和 SHA-256，二进制产物供本地构建使用。分发资格见[项目索引](PROJECT_INDEX.md)。
+六个项目都在验证通过后上传各自的部署 JAR 和 `.jar.sha256`。编译依赖与存根留在构建环境中。
 
 ## 版本标签
 
-在 `main` 上确认变更已合入，使用 `<项目>-v<运行时版本>` 创建并推送该项目的标签。标签大小写和版本必须与项目及运行时描述一致，标签提交必须能从 `main` 到达。更新 `plugin.yml` 或 `mods.toml` 时，同时更新项目中存在的 `pom.xml` 或 `MANIFEST.MF` 版本声明。CrownControl 和 MintControl 子目录中的发布脚本属于原独立仓库，合集使用这里的标签流程。当前具备预发布资格的标签如下。
-
-- `CrownControl-v1.0.0-rc8-p1`
-- `MintControl-v1.0.0-rc17-p2`
-- `ImmortalersDelightRecipeFix-v1.1.0`
+在 `main` 上确认变更已合入，使用 `<项目>-v<运行时版本>` 创建并推送该项目的标签。标签大小写和版本必须与项目及运行时描述一致，标签提交必须能从 `main` 到达。更新 `plugin.yml` 或 `mods.toml` 时，同时更新项目中存在的 `pom.xml` 或 `MANIFEST.MF` 版本声明。CrownControl 和 MintControl 子目录中的发布脚本属于原独立仓库，合集使用这里的标签流程。六个项目的当前版本标签见[项目索引](PROJECT_INDEX.md)。
 
 例如，从已同步的 `main` 创建 CrownControl 标签。
 
@@ -42,7 +38,14 @@ git tag -a CrownControl-v1.0.0-rc8-p1 -m 'CrownControl 1.0.0-rc8-p1' origin/main
 git push origin refs/tags/CrownControl-v1.0.0-rc8-p1
 ```
 
-标签推送只构建该项目。发布任务使用该次构建的 JAR 与校验文件，核对远端标签指向的提交，通过校验后发布预发布。预发布说明包含目标平台、依赖、源码提交和运行验证状态。正式发布以匹配环境的冷启动与核心功能验证为前提。
+标签推送只构建该项目。发布任务使用该次构建的 JAR 与校验文件，核对远端标签指向的提交，通过校验后创建独立的预发布。预发布说明包含功能、目标平台、依赖、安装步骤、源码提交和运行验证状态。正式发布以匹配环境的冷启动与核心功能验证为前提。
+
+维护已有发布说明时，可在仓库根目录按下列方式渲染正文。请使用已有标签所指的完整源码提交 SHA，并在渲染前确认当前项目声明的版本与该发布一致。
+
+```bash
+source_commit=$(git rev-parse 'CrownControl-v1.0.0-rc8-p1^{commit}')
+python3 ci/release_notes.py CrownControl "$source_commit" > release-notes.md
+```
 
 重复运行时，工作流核对已有附件的 SHA-256 和新构建的 JAR 条目内容。ZIP 时间戳等容器元数据的差异不影响条目内容比对。工作流先上传 JAR，再上传校验文件。重跑时若草稿只有 JAR，会根据已有 JAR 补齐校验文件。内容冲突、草稿只剩与新 JAR 不匹配的校验文件、已发布版本缺少附件或标签指向变化时，任务失败并保留原有发布和附件。
 
