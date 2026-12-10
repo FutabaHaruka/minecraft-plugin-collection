@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import re
+import stat
 import struct
 import subprocess
 import tomllib
@@ -22,9 +23,53 @@ PROJECTS = {
         17,
     ),
     "MintControl": ("MintControl", "cn.licry.mintcontrol.MintControlPlugin", 8),
+    "SodaGuild": ("SodaGuild", "com.guild.bukkit.GuildPlugin", 8),
 }
 MIT_LICENSE_FILES = {"CrownControl", "MintControl"}
 FORGE_PROJECT = "ImmortalersDelightRecipeFix"
+SODA_GUILD = "SodaGuild"
+SODA_SHADED_PACKAGES = {
+    "com/guild/lib/hikari", "com/guild/lib/hikari/hibernate", "com/guild/lib/hikari/metrics",
+    "com/guild/lib/hikari/metrics/dropwizard", "com/guild/lib/hikari/metrics/micrometer",
+    "com/guild/lib/hikari/metrics/prometheus", "com/guild/lib/hikari/pool", "com/guild/lib/hikari/util",
+    "org/slf4j", "org/slf4j/event", "org/slf4j/helpers", "org/slf4j/spi",
+    "org/sqlite", "org/sqlite/core", "org/sqlite/date", "org/sqlite/javax",
+    "org/sqlite/jdbc3", "org/sqlite/jdbc4", "org/sqlite/util",
+}
+SODA_SQLITE_NATIVES = {
+    f"org/sqlite/native/{platform}/{filename}"
+    for filename, platforms in (
+        ("libsqlitejdbc.so", (
+            "DragonFlyBSD/x86_64", "FreeBSD/x86", "FreeBSD/aarch64", "FreeBSD/x86_64",
+            "Linux/ppc64", "Linux/android-arm", "Linux/armv7", "Linux/armv6", "Linux/x86",
+            "Linux/arm", "Linux/aarch64", "Linux/x86_64", "Linux-Alpine/x86_64",
+        )),
+        ("libsqlitejdbc.jnilib", ("Mac/aarch64", "Mac/x86_64")),
+        ("sqlitejdbc.dll", ("Windows/armv7", "Windows/x86", "Windows/aarch64", "Windows/x86_64")),
+    )
+    for platform in platforms
+}
+SODA_POM_METADATA = "META-INF/maven/com.guild/SodaGuild"
+SODA_JDBC_PROVIDERS = "META-INF/services/java.sql.Driver"
+SODA_MAVEN_RESOURCES = {
+    SODA_JDBC_PROVIDERS,
+    f"{SODA_POM_METADATA}/pom.xml",
+    f"{SODA_POM_METADATA}/pom.properties",
+    "META-INF/maven/com.zaxxer/HikariCP/pom.xml",
+    "META-INF/maven/com.zaxxer/HikariCP/pom.properties",
+    "META-INF/maven/org.slf4j/slf4j-api/pom.xml",
+    "META-INF/maven/org.slf4j/slf4j-api/pom.properties",
+    "META-INF/maven/org.xerial/sqlite-jdbc/pom.xml",
+    "META-INF/maven/org.xerial/sqlite-jdbc/pom.properties",
+    "META-INF/maven/org.xerial/sqlite-jdbc/LICENSE",
+    "META-INF/maven/org.xerial/sqlite-jdbc/LICENSE.zentus",
+    "META-INF/maven/org.xerial/sqlite-jdbc/VERSION",
+    "META-INF/native-image/org.xerial/sqlite-jdbc/native-image.properties",
+    "META-INF/native-image/org.xerial/sqlite-jdbc/jni-config.json",
+    "META-INF/native-image/org.xerial/sqlite-jdbc/reflect-config.json",
+    "META-INF/native-image/org.xerial/sqlite-jdbc/resource-config.json",
+    "sqlite-jdbc.properties",
+} | SODA_SQLITE_NATIVES
 
 
 def require(condition, message):
@@ -51,25 +96,34 @@ def declaration(project):
     root = Path("projects") / project
     resources = root / "src/main/resources"
     descriptor = "META-INF/mods.toml" if project == FORGE_PROJECT else "plugin.yml"
-    descriptor_data = (resources / descriptor).read_bytes()
+    descriptor_data = (resources / descriptor).read_text(encoding="utf-8")
+    pom = root / "pom.xml"
+    pom_data = ET.parse(pom).getroot() if pom.is_file() else None
+    pom_version = pom_data.findtext("{*}version") if pom_data is not None else None
     if project == FORGE_PROJECT:
-        mods = tomllib.loads(descriptor_data.decode("utf-8"))
+        mods = tomllib.loads(descriptor_data)
         require(mods.get("modLoader") == "javafml", "Expected Forge javafml mod loader")
         require(mods.get("license") == "MIT", "Forge publication requires the reviewed MIT declaration")
         require(len(mods.get("mods", [])) == 1, "Expected exactly one Forge mod declaration")
         require(mods["mods"][0].get("modId") == runtime_id, f"Expected Forge mod ID {runtime_id}")
         version = mods["mods"][0].get("version")
     else:
-        plugin = bukkit_descriptor(descriptor_data.decode("utf-8"))
-        require(plugin["name"] == runtime_id and plugin["main"] == entrypoint,
-                f"Expected Bukkit plugin {runtime_id} with entry point {entrypoint}")
-        version = plugin["version"]
+        plugin = bukkit_descriptor(descriptor_data)
+        if project == SODA_GUILD:
+            require(pom_data is not None and pom_data.findtext("{*}name") == runtime_id
+                    and pom_data.findtext("{*}artifactId") == project,
+                    f"Expected POM name {runtime_id} and artifactId {project}")
+            require(plugin == {"name": "${project.name}", "version": "${project.version}", "main": entrypoint},
+                    f"Expected Maven name and version placeholders and entry point {entrypoint} in {descriptor}")
+            version = pom_version
+        else:
+            require(plugin["name"] == runtime_id and plugin["main"] == entrypoint,
+                    f"Expected Bukkit plugin {runtime_id} with entry point {entrypoint}")
+            version = plugin["version"]
+    version_source = "pom.xml" if project == SODA_GUILD else descriptor
     require(isinstance(version, str) and re.fullmatch(r"\d+\.\d+\.\d+(?:-[A-Za-z0-9][A-Za-z0-9.-]*)?", version),
-            f"Expected a literal release version in {descriptor}")
-
-    pom = root / "pom.xml"
-    if pom.is_file():
-        pom_version = ET.parse(pom).getroot().findtext("{*}version")
+            f"Expected a literal release version in {version_source}")
+    if pom_data is not None:
         require(pom_version == version, f"POM version {pom_version!r} differs from {descriptor} version {version}")
     source_manifest = root / "MANIFEST.MF"
     if source_manifest.is_file():
@@ -105,7 +159,7 @@ def plan(event, ref_type, ref_name):
         project = matches[0]
         version, jar = declaration(project)
         expected = f"{project}-v{version}"
-        require(ref_name == expected, f"Tag {ref_name!r} must exactly match {expected!r} from the descriptor")
+        require(ref_name == expected, f"Tag {ref_name!r} must exactly match the declared tag {expected!r}")
         projects = matches
         release = {"project": project, "jar": jar}
         print(f"Tag {expected} selects {project}.")
@@ -119,9 +173,50 @@ def source_resources(root):
 
 
 def packaged_files(archive):
-    names = [info.filename for info in archive.infolist() if not info.is_dir()]
-    require(len(set(names)) == len(names), "JAR contains duplicate file entries")
-    return set(names)
+    entries = set()
+    files = set()
+    directories = set()
+    for info in archive.infolist():
+        name = info.orig_filename
+        path = name.removesuffix("/")
+        require(not {"", ".", ".."}.intersection(path.split("/"))
+                and not any(character in path for character in ("\\", ":", "\x00")),
+                f"Invalid JAR entry path: {name!r}")
+        require(name not in entries, f"JAR contains a duplicate entry: {name}")
+        entries.add(name)
+        mode = stat.S_IFMT(info.external_attr >> 16) if info.create_system == 3 else 0
+        require(mode in (0, stat.S_IFDIR if info.is_dir() else stat.S_IFREG),
+                f"Invalid JAR entry type: {name}")
+        directories.update(parent.as_posix() for parent in PurePosixPath(path).parents if parent.parts)
+        if info.is_dir():
+            directories.add(path)
+        else:
+            files.add(path)
+    require(files.isdisjoint(directories), "JAR contains conflicting file and directory paths")
+    return files
+
+
+def verify_soda_dependencies(archive, names, version):
+    required = {
+        "com/guild/lib/hikari/HikariDataSource.class",
+        "org/slf4j/LoggerFactory.class",
+        "org/sqlite/JDBC.class",
+        "META-INF/licenses/HikariCP-3.4.5-LICENSE.txt",
+        "META-INF/licenses/slf4j-api-1.7.25-LICENSE.txt",
+        "META-INF/maven/org.xerial/sqlite-jdbc/LICENSE",
+        "META-INF/maven/org.xerial/sqlite-jdbc/LICENSE.zentus",
+        SODA_JDBC_PROVIDERS,
+        f"{SODA_POM_METADATA}/pom.properties",
+        f"{SODA_POM_METADATA}/pom.xml",
+    } | SODA_SQLITE_NATIVES
+    missing = required - names
+    require(not missing, f"SodaGuild JAR is missing required Maven entries: {', '.join(sorted(missing))}")
+    providers = archive.read(SODA_JDBC_PROVIDERS).decode("utf-8").splitlines()
+    require(providers == ["org.sqlite.JDBC"], "Expected SQLite as the only bundled JDBC provider")
+    properties = archive.read(f"{SODA_POM_METADATA}/pom.properties").decode("ascii").splitlines()
+    require(sorted(line for line in properties if line and not line.startswith("#")) ==
+            ["artifactId=SodaGuild", "groupId=com.guild", f"version={version}"],
+            "Bundled Maven metadata differs from the declared SodaGuild artifact")
 
 
 def sha256(path):
@@ -160,25 +255,36 @@ def verify(project, jar):
             require(not name.lower().endswith((".class", ".jar")), f"Unexpected binary resource: {name}")
             content = archive.read(name)
             if name in {"plugin.yml", "META-INF/mods.toml"}:
-                require(content.decode("utf-8").replace("\r\n", "\n") == path.read_text(encoding="utf-8"),
-                        f"JAR descriptor differs from the source: {name}")
+                expected = path.read_text(encoding="utf-8")
+                if project == SODA_GUILD:
+                    expected = expected.replace("${project.name}", runtime_id).replace("${project.version}", version)
+                    require("${" not in expected, "SodaGuild plugin.yml has unsupported Maven placeholders")
+                require(content.decode("utf-8").replace("\r\n", "\n") == expected,
+                        f"JAR descriptor differs from the declared content: {name}")
             else:
                 require(content == path.read_bytes(), f"JAR resource differs from the source: {name}")
 
-        for name in sorted(names - resources.keys() - {"META-INF/MANIFEST.MF"}):
+        extra_files = names - resources.keys() - {"META-INF/MANIFEST.MF"}
+        if project == SODA_GUILD:
+            verify_soda_dependencies(archive, names, version)
+            extra_files -= SODA_MAVEN_RESOURCES
+        for name in sorted(extra_files):
             require(name.endswith(".class"), f"Unexpected packaged file (possible dependency): {name}")
             class_path = PurePosixPath(name)
-            require(not class_path.is_absolute() and ".." not in class_path.parts and "\\" not in name,
-                    f"Invalid JAR class path: {name}")
-            source_name = class_path.stem.split("$", 1)[0] + ".java"
-            require((sources / class_path.with_name(source_name)).is_file(),
-                    f"Packaged class is not from src/main/java (possible stub or dependency): {name}")
+            shaded = project == SODA_GUILD and class_path.parent.as_posix() in SODA_SHADED_PACKAGES
+            if not shaded:
+                require(project != SODA_GUILD or (name.startswith("com/guild/") and not name.startswith("com/guild/lib/")),
+                        f"Unexpected dependency class in SodaGuild JAR: {name}")
+                source_name = class_path.stem.split("$", 1)[0] + ".java"
+                require((sources / class_path.with_name(source_name)).is_file(),
+                        f"Packaged class is not from src/main/java (possible stub, test or dependency): {name}")
             with archive.open(name) as entry:
                 header = entry.read(8)
             require(len(header) == 8, f"Truncated class file: {name}")
             magic, minor, major = struct.unpack(">IHH", header)
-            require((magic, minor, major) == (0xCAFEBABE, 0, java + 44),
-                    f"{name} has class-file version {major}.{minor}; expected Java {java} ({java + 44}.0)")
+            minimum_major = 45 if shaded else java + 44
+            require(magic == 0xCAFEBABE and minor == 0 and minimum_major <= major <= java + 44,
+                    f"{name} has invalid bytecode for Java {java} ({major}.{minor})")
         bad_entry = archive.testzip()
         require(bad_entry is None, f"JAR ZIP integrity check failed: {bad_entry}")
 

@@ -2,7 +2,7 @@ import argparse
 import re
 import sys
 
-from projects import PROJECTS, declaration
+from projects import PROJECTS, SODA_GUILD, declaration
 
 
 RELEASE_NOTES = {
@@ -50,6 +50,17 @@ RELEASE_NOTES = {
         "停服后将本页的 JAR 放入 `plugins/`，完整启动后用 `/mintc status` 检查事件桥及配置路径。"
         "规则配置位于 `plugins/MintControl/config.yml`。",
     ),
+    SODA_GUILD: (
+        "SodaGuild 4.0.0-rc1 是公会系统重建版的候选版本。公会改用稳定的数字 `guild_id`，改名后继续保留成员、权限、等级和银行记录。"
+        "支持创建及加入公会、邀请、成员称号、公会聊天、GUI 和银行。主命令为 `/sodaguild`（别名 `/guild`、`/gh`），"
+        "可用 `/sodaguild help` 查看用法、`/guildgui` 打开菜单、`/guildchat <消息>` 发送公会消息。",
+        "目标环境为 Minecraft 1.12.2、Bukkit/Spigot 或 CatServer 和 Java 8。默认存储为内置 SQLite。"
+        "PlaceholderAPI 用于可选的占位符集成，银行存取需要 Vault 和已注册的经济服务。"
+        "已有 v4 MySQL 数据库需要管理员将 MySQL Connector/J 8 加入服务端 JVM 应用类路径，并显式填写 SodaGuild 的 v4 存储配置。",
+        "全新安装时停服，将本页的 SodaGuild JAR 放入 `plugins/`，完整启动。"
+        "从旧版 Guild 升级时，先停服并备份 `plugins/Guild/` 和原数据库，再移出旧 Guild JAR。首次启动可从受支持的旧目录导入 SQLite 数据并自动备份、迁移 v3 表。"
+        "自动迁移仅支持 SQLite。迁移后用 `/sodaguild admin status` 和 `/sodaguild admin dbcheck` 查看状态，再核对公会和成员数据。",
+    ),
 }
 
 
@@ -58,10 +69,19 @@ def source_verification(commit, hash_name):
 
 
 def render_notes(project, commit, hash_name):
+    if project == SODA_GUILD:
+        verification = (
+            "GitHub Actions 已通过 Maven 构建与自动化测试，校验了 JAR 元数据、Java 字节码和打包内容。"
+            "真实服务端上的启动与重启、迁移、GUI、Vault、PlaceholderAPI 和 MySQL 验收仍待完成。"
+        )
+    else:
+        verification = (
+            "GitHub Actions verified the build, JAR metadata, Java bytecode and contents. "
+            "Server startup and gameplay validation are pending."
+        )
     return "\n\n".join((
         *RELEASE_NOTES[project],
-        "GitHub Actions verified the build, JAR metadata, Java bytecode and contents. "
-        "Server startup and gameplay validation are pending.",
+        verification,
         source_verification(commit, hash_name),
     )) + "\n"
 
