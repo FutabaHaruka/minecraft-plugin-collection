@@ -1,7 +1,11 @@
 package com.guild.bukkit.service;
 
+import com.guild.bukkit.pixelmon.PixelmonBuffSettings;
 import com.guild.bukkit.startup.StartupFiles;
+import com.guild.core.Guild;
+import com.guild.core.GuildMember;
 import org.bukkit.Bukkit;
+import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.potion.PotionEffect;
@@ -9,195 +13,504 @@ import org.bukkit.potion.PotionEffectType;
 import org.bukkit.scheduler.BukkitTask;
 
 import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.LinkOption;
 import java.nio.file.Path;
-import java.nio.file.attribute.FileTime;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.Executor;
 
 /**
- * Main-thread-only buff distributor. It never reads Bukkit state from a database
- * callback: GuildBuffService is invoked only by Bukkit events and its sync task.
+ * Main-thread buff distributor. It never polls: grants are driven by Bukkit events, by committed
+ * guild cache changes published through {@link BukkitGuildService.Observer}, and by a single
+ * cancellable task armed for the nearest deadline. A database callback is never allowed to touch
+ * Bukkit state directly.
  */
-public final class GuildBuffService {
-    private static final long FILE_CHECK_INTERVAL_MILLIS = 5000L;
+public final class GuildBuffService implements BukkitGuildService.Observer {
+    /** Upper bound of grants handled by one task run; the remainder is drained by the next tick. */
+    private static final int MAX_GRANTS_PER_TICK = 64;
+    /** Minimum time a command claim is remembered, so relogs cannot re-run console commands. */
+    private static final long MIN_COMMAND_RETENTION_MILLIS = 3600000L;
 
     private final JavaPlugin plugin;
     private final BukkitGuildService guilds;
     private final Path file;
     private final Executor fileWorker;
-    private final Map<UUID, Long> nextGrantAt = new HashMap<UUID, Long>();
+    private final BuffDeadlineQueue deadlines = new BuffDeadlineQueue();
+    private final CommandThrottle commands = new CommandThrottle();
+    /**
+     * Committed guild level per member. It is updated in place on the primary thread and read
+     * without locking by optional integrations, so it must stay a concurrent map and must never be
+     * rebuilt as a whole copy.
+     */
+    private final Map<UUID, Integer> levels = new ConcurrentHashMap<UUID, Integer>();
+    private final Map<UUID, Long> memberGuildIds = new HashMap<UUID, Long>();
+    private final Map<Long, Set<UUID>> observedMembers = new HashMap<Long, Set<UUID>>();
+    private final Map<Long, Integer> observedLevels = new HashMap<Long, Integer>();
     private GuildBuffConfiguration configuration = GuildBuffConfiguration.disabled();
+    private Map<String, PotionEffectType> potionTypes = Collections.emptyMap();
+    private Snapshot currentSnapshot;
     private BukkitTask task;
-    private long lastFileCheck;
-    private FileTime observedModified;
+    private long scheduledFor = Long.MAX_VALUE;
     private CompletableFuture<Snapshot> pendingReload;
+    private SnapshotListener snapshotListener;
+    private boolean snapshotListenerFailing;
+    private boolean running;
 
     public GuildBuffService(JavaPlugin plugin, BukkitGuildService guilds, Path file, Executor fileWorker) {
+        if (plugin == null || guilds == null || file == null || fileWorker == null) {
+            throw new NullPointerException("plugin, guilds, file and fileWorker are required");
+        }
         this.plugin = plugin;
         this.guilds = guilds;
         this.file = file;
         this.fileWorker = fileWorker;
     }
 
+    /** One immutable parse result; a failed read or parse never produces a snapshot. */
     public static final class Snapshot {
-        private final FileTime modified;
         private final GuildBuffConfiguration configuration;
+        private final PixelmonBuffSettings pixelmon;
 
-        private Snapshot(FileTime modified, GuildBuffConfiguration configuration) {
-            this.modified = modified;
+        private Snapshot(GuildBuffConfiguration configuration, PixelmonBuffSettings pixelmon) {
             this.configuration = configuration;
+            this.pixelmon = pixelmon;
+        }
+
+        public PixelmonBuffSettings getPixelmon() {
+            return pixelmon;
         }
     }
 
-    public static Snapshot readSnapshot(Path file) throws IOException {
-        return new Snapshot(Files.getLastModifiedTime(file, LinkOption.NOFOLLOW_LINKS),
-                GuildBuffConfiguration.fromYaml(StartupFiles.readYaml(file)));
+    public enum ReloadOutcome { BUSY, SUCCESS, FAILURE, UNAVAILABLE }
+
+    public interface ReloadListener {
+        void onReloadResult(ReloadOutcome outcome, String detail);
     }
 
-    /** Starts file watching and grants configured buffs once per eligible interval. */
+    /** Receives every applied snapshot on the primary thread; failures must not escape. */
+    public interface SnapshotListener {
+        void onBuffSnapshotApplied(Snapshot snapshot);
+    }
+
+    public static Snapshot readSnapshot(Path file) throws IOException {
+        YamlConfiguration yaml = StartupFiles.readYaml(file);
+        return new Snapshot(GuildBuffConfiguration.fromYaml(yaml), PixelmonBuffSettings.parse(yaml));
+    }
+
+    public void setSnapshotListener(SnapshotListener snapshotListener) {
+        requirePrimaryThread();
+        this.snapshotListener = snapshotListener;
+    }
+
+    /** Starts event-driven granting and preloads the players who are already online. */
     public void start(Snapshot initial) {
         requirePrimaryThread();
-        if (task != null) return;
-        applySnapshot(initial);
-        lastFileCheck = System.currentTimeMillis();
-        task = plugin.getServer().getScheduler().runTaskTimer(plugin, this::tick, 20L, 20L);
+        if (running) {
+            return;
+        }
+        running = true;
+        try {
+            apply(initial == null ? new Snapshot(GuildBuffConfiguration.disabled(), PixelmonBuffSettings.disabled()) : initial);
+        } catch (IllegalArgumentException invalid) {
+            plugin.getLogger().warning("无法加载 buff.yml，等级 BUFF 已停用。" + invalid.getMessage());
+            apply(new Snapshot(GuildBuffConfiguration.disabled(), PixelmonBuffSettings.disabled()));
+        }
+        notifySnapshotListener();
+        regrantOnlinePlayers();
     }
 
     public void stop() {
         requirePrimaryThread();
-        if (task != null) {
-            task.cancel();
-            task = null;
-        }
+        running = false;
+        cancelTask();
         pendingReload = null;
-        nextGrantAt.clear();
+        deadlines.clearAll();
+        commands.clear();
+        levels.clear();
+        memberGuildIds.clear();
+        observedMembers.clear();
+        observedLevels.clear();
+        potionTypes = Collections.emptyMap();
+        currentSnapshot = null;
     }
 
-    /** Immediate join grant; the player must still have an explicit configured guild level. */
+    /**
+     * Guild level for optional integrations. It reads a concurrent, incrementally maintained map
+     * and is therefore safe from any thread; 0 means "no committed guild level" and is never a
+     * real guild level.
+     */
+    public int levelOf(UUID playerId) {
+        if (playerId == null) {
+            return 0;
+        }
+        Integer level = levels.get(playerId);
+        return level == null ? 0 : level.intValue();
+    }
+
+    /** Immediate grant on join; console commands still honour the interval across relogs. */
     public void onJoin(Player player) {
+        requirePrimaryThread();
+        if (!running || player == null) {
+            return;
+        }
+        grant(player, System.currentTimeMillis());
+        reschedule();
+    }
+
+    /** Drops only volatile deadlines; the command claim survives so a quick relog stays deduped. */
+    public void onQuit(UUID playerId) {
+        requirePrimaryThread();
+        if (playerId == null) {
+            return;
+        }
+        deadlines.clear(playerId);
+        // The cleared deadline may have been the armed one, so the pending task is re-armed.
+        reschedule();
+    }
+
+    /** Death removes effects and deadlines; nothing is refreshed until the player respawns. */
+    public void onDeath(Player player) {
         requirePrimaryThread();
         if (player == null) {
             return;
         }
-        nextGrantAt.remove(player.getUniqueId());
-        grantIfConfigured(player, System.currentTimeMillis(), true);
+        deadlines.clear(player.getUniqueId());
+        reschedule();
     }
 
-    /** Removes only volatile deadlines; offline players never receive a buff. */
-    public void onQuit(UUID playerId) {
+    public void onRespawn(Player player) {
         requirePrimaryThread();
-        if (playerId != null) {
-            nextGrantAt.remove(playerId);
+        if (!running || player == null) {
+            return;
         }
+        grant(player, System.currentTimeMillis());
+        reschedule();
     }
 
-    /** Queues a buff.yml reload and publishes the parsed configuration on the primary thread. */
-    public void reload() {
+    /**
+     * Explicit administrator reload. The document is read and fully validated on the file thread
+     * before anything is published, so an invalid buff.yml keeps the previous configuration.
+     */
+    public void reloadAsync(ReloadListener listener) {
         requirePrimaryThread();
-        queueReload(null);
-    }
-
-    private void queueReload(FileTime lastModified) {
-        if (task == null || pendingReload != null) return;
-        pendingReload = CompletableFuture.supplyAsync(() -> {
+        if (!running) {
+            if (listener != null) {
+                listener.onReloadResult(ReloadOutcome.UNAVAILABLE, "BUFF 服务尚未就绪或已停用");
+            }
+            return;
+        }
+        if (pendingReload != null) {
+            if (listener != null) {
+                listener.onReloadResult(ReloadOutcome.BUSY, null);
+            }
+            return;
+        }
+        final CompletableFuture<Snapshot> pending = CompletableFuture.supplyAsync(() -> {
             try {
-                if (lastModified != null && lastModified.equals(Files.getLastModifiedTime(file, LinkOption.NOFOLLOW_LINKS))) {
-                    return null;
-                }
                 return readSnapshot(file);
-            } catch (IOException failure) {
+            } catch (IOException | RuntimeException failure) {
                 throw new CompletionException(failure);
             }
         }, fileWorker);
+        pendingReload = pending;
+        pending.whenComplete((snapshot, failure) -> deliverReload(pending, snapshot, failure, listener));
     }
 
-    private void applySnapshot(Snapshot snapshot) {
-        if (snapshot == null) return;
+    private void deliverReload(final CompletableFuture<Snapshot> pending, final Snapshot snapshot,
+                               final Throwable failure, final ReloadListener listener) {
+        Runnable publish = () -> {
+            if (pendingReload == pending) {
+                pendingReload = null;
+            }
+            if (!running) {
+                return;
+            }
+            try {
+                if (failure != null) {
+                    throw new CompletionException(failure);
+                }
+                apply(snapshot);
+            } catch (RuntimeException invalid) {
+                String detail = describe(invalid);
+                plugin.getLogger().warning("无法重载 buff.yml，保留上一份有效配置。" + detail);
+                if (listener != null) {
+                    listener.onReloadResult(ReloadOutcome.FAILURE, detail);
+                }
+                return;
+            }
+            notifySnapshotListener();
+            regrantOnlinePlayers();
+            if (listener != null) {
+                listener.onReloadResult(ReloadOutcome.SUCCESS, null);
+            }
+        };
+        try {
+            plugin.getServer().getScheduler().runTask(plugin, publish);
+        } catch (RuntimeException disabled) {
+            // The plugin was disabled while the file thread was reading; nothing may be published.
+            if (pendingReload == pending) {
+                pendingReload = null;
+            }
+            plugin.getLogger().warning("插件正在停用，已忽略 buff.yml 的重载结果。");
+        }
+    }
+
+    @Override
+    public void onGuildCommitted(Guild guild) {
+        if (guild == null || !Bukkit.isPrimaryThread()) {
+            return;
+        }
+        long guildId = guild.getId().value();
+        Long key = Long.valueOf(guildId);
+        Set<UUID> members = memberIds(guild);
+        int level = guild.getLevel();
+        Set<UUID> previousMembers = observedMembers.put(key, members);
+        Integer previousLevel = observedLevels.put(key, Integer.valueOf(level));
+        boolean levelChanged = previousLevel == null || previousLevel.intValue() != level;
+        for (UUID memberId : members) {
+            levels.put(memberId, Integer.valueOf(level));
+            memberGuildIds.put(memberId, key);
+        }
+        Set<UUID> joined = new LinkedHashSet<UUID>();
+        if (previousMembers == null) {
+            joined.addAll(members);
+        } else {
+            for (UUID memberId : members) {
+                if (!previousMembers.contains(memberId)) {
+                    joined.add(memberId);
+                }
+            }
+            for (UUID removed : previousMembers) {
+                if (members.contains(removed)) {
+                    continue;
+                }
+                deadlines.clear(removed);
+                if (key.equals(memberGuildIds.remove(removed))) {
+                    levels.remove(removed);
+                }
+            }
+        }
+        // Unrelated committed changes (bank, motd, tag, roles) must not re-grant anything.
+        if (!running) {
+            return;
+        }
+        if (!levelChanged && joined.isEmpty()) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        // A level change affects every member; a membership change only the new arrivals.
+        for (UUID memberId : levelChanged ? members : joined) {
+            refresh(memberId, now);
+        }
+        reschedule();
+    }
+
+    @Override
+    public void onGuildDeleted(long guildId) {
+        if (!Bukkit.isPrimaryThread()) {
+            return;
+        }
+        Long key = Long.valueOf(guildId);
+        Set<UUID> previousMembers = observedMembers.remove(key);
+        observedLevels.remove(key);
+        if (previousMembers == null) {
+            return;
+        }
+        for (UUID memberId : previousMembers) {
+            deadlines.clear(memberId);
+            if (key.equals(memberGuildIds.remove(memberId))) {
+                levels.remove(memberId);
+            }
+        }
+        if (running) {
+            reschedule();
+        }
+    }
+
+    private void refresh(UUID playerId, long nowMillis) {
+        Player player = plugin.getServer().getPlayer(playerId);
+        if (player == null || !player.isOnline()) {
+            deadlines.clear(playerId);
+            return;
+        }
+        grant(player, nowMillis);
+    }
+
+    private void grant(Player player, long nowMillis) {
+        UUID playerId = player.getUniqueId();
+        GuildView guild = guilds.findByMember(playerId).orElse(null);
+        GuildBuffConfiguration.Definition definition = guild == null || !configuration.isEnabled()
+                ? null : configuration.forLevel(guild.getLevel());
+        if (definition == null) {
+            // An explicit level entry is required: no level inherits another level's effects.
+            deadlines.clear(playerId);
+            return;
+        }
+        applyPotion(player, definition);
+        if (commands.claim(playerId, nowMillis, definition.getGrantIntervalMillis())) {
+            applyCommands(player, guild, definition);
+        }
+        deadlines.schedule(playerId, safeDeadline(nowMillis, definition.getGrantIntervalMillis()));
+    }
+
+    private void applyPotion(Player player, GuildBuffConfiguration.Definition definition) {
+        GuildBuffConfiguration.Mode mode = definition.getMode();
+        if (mode != GuildBuffConfiguration.Mode.POTION && mode != GuildBuffConfiguration.Mode.BOTH) {
+            return;
+        }
+        for (Map.Entry<String, Integer> effect : definition.getEffects().entrySet()) {
+            PotionEffectType type = potionTypes.get(effect.getKey());
+            int amplifier = effect.getValue().intValue();
+            PotionEffect existing = player.getPotionEffect(type);
+            if (existing != null && !BuffPotionPolicy.shouldApply(amplifier, definition.getDurationTicks(),
+                    existing.getAmplifier(), existing.getDuration())) {
+                // A stronger or longer effect of unknown origin is never weakened or shortened.
+                continue;
+            }
+            player.addPotionEffect(new PotionEffect(type, definition.getDurationTicks(), amplifier,
+                    definition.isAmbient(), definition.hasParticles()), true);
+        }
+    }
+
+    private void applyCommands(Player player, GuildView guild, GuildBuffConfiguration.Definition definition) {
+        GuildBuffConfiguration.Mode mode = definition.getMode();
+        if (mode != GuildBuffConfiguration.Mode.COMMAND && mode != GuildBuffConfiguration.Mode.BOTH) {
+            return;
+        }
+        for (String template : definition.getCommands()) {
+            String command = BuffCommandTemplate.render(template, player.getName(), guild.getNamePlain(), guild.getLevel());
+            if (command.length() == 0) {
+                continue;
+            }
+            try {
+                Bukkit.dispatchCommand(Bukkit.getConsoleSender(), command);
+            } catch (RuntimeException failure) {
+                plugin.getLogger().warning("执行 buff.yml 命令失败：" + command + "（" + failure.getMessage() + "）");
+            }
+        }
+    }
+
+    private void apply(Snapshot snapshot) {
+        Map<String, PotionEffectType> resolved = new HashMap<String, PotionEffectType>();
+        for (String name : snapshot.configuration.potionNames()) {
+            PotionEffectType type = PotionEffectType.getByName(name);
+            if (type == null) {
+                throw new IllegalArgumentException("未知药水效果 " + name);
+            }
+            resolved.put(name, type);
+        }
         configuration = snapshot.configuration;
-        observedModified = snapshot.modified;
-        nextGrantAt.clear();
+        potionTypes = resolved;
+        currentSnapshot = snapshot;
         plugin.getLogger().info("已加载 SodaGuild buff.yml，enabled=" + configuration.isEnabled());
+    }
+
+    private void notifySnapshotListener() {
+        SnapshotListener current = snapshotListener;
+        if (current == null) {
+            return;
+        }
+        try {
+            current.onBuffSnapshotApplied(currentSnapshot);
+            snapshotListenerFailing = false;
+        } catch (RuntimeException | LinkageError failure) {
+            // Optional integrations fail on their own; ordinary buffs keep working.
+            if (!snapshotListenerFailing) {
+                snapshotListenerFailing = true;
+                plugin.getLogger().warning("buff.yml 可选集成已停用：" + describe(failure));
+            }
+        }
+    }
+
+    private void regrantOnlinePlayers() {
+        deadlines.clearAll();
+        long now = System.currentTimeMillis();
+        for (Player player : Bukkit.getOnlinePlayers()) {
+            grant(player, now);
+        }
+        reschedule();
     }
 
     private void tick() {
         requirePrimaryThread();
-        if (pendingReload != null && pendingReload.isDone()) {
-            try {
-                applySnapshot(pendingReload.join());
-            } catch (CompletionException failure) {
-                plugin.getLogger().warning("无法加载 buff.yml，保留上一份有效配置。" + failure.getCause().getMessage());
-            } finally {
-                pendingReload = null;
-            }
+        task = null;
+        scheduledFor = Long.MAX_VALUE;
+        if (!running) {
+            return;
         }
         long now = System.currentTimeMillis();
-        if (now - lastFileCheck >= FILE_CHECK_INTERVAL_MILLIS) {
-            lastFileCheck = now;
-            queueReload(observedModified);
+        commands.prune(now, commandRetentionMillis());
+        for (UUID playerId : deadlines.takeDue(now, MAX_GRANTS_PER_TICK)) {
+            Player player = plugin.getServer().getPlayer(playerId);
+            if (player == null || !player.isOnline()) {
+                continue;
+            }
+            grant(player, now);
         }
-        if (!configuration.isEnabled()) {
+        reschedule();
+    }
+
+    /** Keeps exactly one task armed for the nearest deadline; no task when nothing is pending. */
+    private void reschedule() {
+        if (!running) {
+            cancelTask();
             return;
         }
-        for (Player player : Bukkit.getOnlinePlayers()) {
-            grantIfConfigured(player, now, false);
+        long nearest = deadlines.nearestDeadline();
+        if (nearest == Long.MAX_VALUE) {
+            cancelTask();
+            return;
+        }
+        if (task != null && scheduledFor == nearest) {
+            return;
+        }
+        cancelTask();
+        long delayMillis = nearest - System.currentTimeMillis();
+        long ticks = delayMillis <= 0L ? 1L : (delayMillis + 49L) / 50L;
+        try {
+            task = plugin.getServer().getScheduler().runTaskLater(plugin, this::tick, ticks);
+            scheduledFor = nearest;
+        } catch (RuntimeException disabled) {
+            task = null;
+            scheduledFor = Long.MAX_VALUE;
+            plugin.getLogger().warning("无法调度 BUFF 刷新任务，将在下一次事件时重试。");
         }
     }
 
-    private void grantIfConfigured(Player player, long now, boolean force) {
-        if (!configuration.isEnabled() || player == null || !player.isOnline()) {
-            return;
+    private void cancelTask() {
+        if (task != null) {
+            task.cancel();
+            task = null;
         }
-        GuildView guild = guilds.findByMember(player.getUniqueId()).orElse(null);
-        if (guild == null) {
-            nextGrantAt.remove(player.getUniqueId());
-            return;
-        }
-        GuildBuffConfiguration.Definition definition = configuration.forLevel(guild.getLevel());
-        if (definition == null) {
-            // Levels never inherit another level's effects: an explicit entry is required.
-            nextGrantAt.remove(player.getUniqueId());
-            return;
-        }
-        Long deadline = nextGrantAt.get(player.getUniqueId());
-        if (!force && deadline != null && deadline.longValue() > now) {
-            return;
-        }
-        apply(player, guild, definition);
-        nextGrantAt.put(player.getUniqueId(), Long.valueOf(safeDeadline(now, definition.getGrantIntervalMillis())));
+        scheduledFor = Long.MAX_VALUE;
     }
 
-    private void apply(Player player, GuildView guild, GuildBuffConfiguration.Definition definition) {
-        GuildBuffConfiguration.Mode mode = definition.getMode();
-        if (mode == GuildBuffConfiguration.Mode.POTION || mode == GuildBuffConfiguration.Mode.BOTH) {
-            for (Map.Entry<String, Integer> effect : definition.getEffects().entrySet()) {
-                PotionEffectType type = PotionEffectType.getByName(effect.getKey());
-                if (type == null) {
-                    plugin.getLogger().warning("buff.yml 包含未知药水效果 " + effect.getKey() + "，已跳过。");
-                    continue;
-                }
-                player.addPotionEffect(new PotionEffect(type, definition.getDurationTicks(), effect.getValue(),
-                        definition.isAmbient(), definition.hasParticles()), true);
-            }
+    private long commandRetentionMillis() {
+        long interval = configuration.maxGrantIntervalMillis();
+        return interval > MIN_COMMAND_RETENTION_MILLIS ? interval : MIN_COMMAND_RETENTION_MILLIS;
+    }
+
+    private static Set<UUID> memberIds(Guild guild) {
+        Set<UUID> members = new LinkedHashSet<UUID>();
+        for (GuildMember member : guild.getMemberList()) {
+            members.add(member.getPlayerId());
         }
-        if (mode == GuildBuffConfiguration.Mode.COMMAND || mode == GuildBuffConfiguration.Mode.BOTH) {
-            for (String template : definition.getCommands()) {
-                String command = template.replace("%player%", player.getName())
-                        .replace("%guild%", guild.getName())
-                        .replace("%level%", String.valueOf(guild.getLevel()));
-                if (command.startsWith("/")) {
-                    command = command.substring(1);
-                }
-                if (command.length() > 0) {
-                    Bukkit.dispatchCommand(Bukkit.getConsoleSender(), command);
-                }
-            }
+        return Collections.unmodifiableSet(members);
+    }
+
+    private static String describe(Throwable failure) {
+        Throwable cause = failure;
+        while ((cause instanceof CompletionException) && cause.getCause() != null) {
+            cause = cause.getCause();
         }
+        String message = cause.getMessage();
+        return message == null ? cause.getClass().getSimpleName() : message;
     }
 
     private static long safeDeadline(long now, long intervalMillis) {

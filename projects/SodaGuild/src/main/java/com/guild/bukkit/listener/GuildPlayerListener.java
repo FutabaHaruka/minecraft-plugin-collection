@@ -13,8 +13,10 @@ import org.bukkit.event.Listener;
 import org.bukkit.event.block.BlockBreakEvent;
 import org.bukkit.event.block.BlockPlaceEvent;
 import org.bukkit.event.entity.EntityDeathEvent;
+import org.bukkit.event.entity.PlayerDeathEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
+import org.bukkit.event.player.PlayerRespawnEvent;
 import org.bukkit.plugin.java.JavaPlugin;
 
 /**
@@ -29,9 +31,11 @@ public final class GuildPlayerListener implements Listener {
     private final BukkitGuildService service;
     private final MessageService messages;
     private final GuildFeatures features;
+    private final com.guild.bukkit.activity.ActivityRuntime activity;
 
     public GuildPlayerListener(JavaPlugin plugin, GuildChatState chatState, AsyncGuildOperations operations, GuildBuffService buffs,
-                               BukkitGuildService service, MessageService messages, GuildFeatures features) {
+                               BukkitGuildService service, MessageService messages, GuildFeatures features,
+                               com.guild.bukkit.activity.ActivityRuntime activity) {
         if (plugin == null || chatState == null || operations == null) {
             throw new NullPointerException("plugin, chatState and operations are required");
         }
@@ -42,10 +46,12 @@ public final class GuildPlayerListener implements Listener {
         this.service = service;
         this.messages = messages;
         this.features = features;
+        this.activity = activity;
     }
 
     @EventHandler
     public void onJoin(PlayerJoinEvent event) {
+        if (activity != null) activity.onPlayerJoin(event.getPlayer().getUniqueId());
         if (buffs != null) {
             buffs.onJoin(event.getPlayer());
         }
@@ -54,10 +60,26 @@ public final class GuildPlayerListener implements Listener {
 
     @EventHandler
     public void onQuit(PlayerQuitEvent event) {
+        if (activity != null) activity.onPlayerQuit(event.getPlayer().getUniqueId());
         notifyGuild(event.getPlayer(), false);
         chatState.clear(event.getPlayer().getUniqueId());
         if (buffs != null) {
             buffs.onQuit(event.getPlayer().getUniqueId());
+        }
+    }
+
+    /** Death clears potion effects, so no deadline is kept until the player respawns. */
+    @EventHandler
+    public void onPlayerDeath(PlayerDeathEvent event) {
+        if (buffs != null) {
+            buffs.onDeath(event.getEntity());
+        }
+    }
+
+    @EventHandler
+    public void onRespawn(PlayerRespawnEvent event) {
+        if (buffs != null) {
+            buffs.onRespawn(event.getPlayer());
         }
     }
 

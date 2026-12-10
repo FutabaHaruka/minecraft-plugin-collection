@@ -66,6 +66,7 @@ public final class GuildAuthorizer {
     private String bukkitPermission(GuildPermissionKey permission) {
         switch (permission) {
             case RENAME: return "guild.rename";
+            case TAG_EDIT: return "guild.tag.edit";
             case TITLE_EDIT: return "guild.title.edit";
             case TITLE_COLOR: return "guild.title.color";
             case INVITE:

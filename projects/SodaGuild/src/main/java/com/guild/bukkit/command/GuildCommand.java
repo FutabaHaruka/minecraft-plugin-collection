@@ -9,6 +9,7 @@ import com.guild.bukkit.gui.GuildGuiController;
 import com.guild.bukkit.service.AsyncGuildOperations;
 import com.guild.bukkit.service.BukkitGuildService;
 import com.guild.bukkit.service.EconomyGateway;
+import com.guild.bukkit.service.GuildBuffService;
 import com.guild.bukkit.service.GuildServiceException;
 import com.guild.bukkit.service.RequestRegistry;
 import com.guild.bukkit.service.GuildUpgradeRules;
@@ -48,10 +49,17 @@ public final class GuildCommand implements CommandExecutor, TabCompleter {
     private final GuildChatRouter chatRouter;
     private final GuildGuiController gui;
     private final GuildFeatures features;
+    private final GuildBuffService buffs;
+    private java.util.function.BiFunction<CommandSender, String[], Boolean> adminExtensions;
+
+    public void setAdminExtensions(java.util.function.BiFunction<CommandSender, String[], Boolean> adminExtensions) {
+        this.adminExtensions = adminExtensions;
+    }
 
     public GuildCommand(BukkitGuildService service, AsyncGuildOperations operations, GuildAuthorizer authorizer,
                         MessageService messages, EconomyGateway economy, GuildUpgradeRules upgradeRules,
-                        GuildChatState chatState, GuildChatRouter chatRouter, GuildGuiController gui, GuildFeatures features) {
+                        GuildChatState chatState, GuildChatRouter chatRouter, GuildGuiController gui, GuildFeatures features,
+                        GuildBuffService buffs) {
         this.service = service;
         this.operations = operations;
         this.authorizer = authorizer;
@@ -62,11 +70,21 @@ public final class GuildCommand implements CommandExecutor, TabCompleter {
         this.chatRouter = chatRouter;
         this.gui = gui;
         this.features = features;
+        this.buffs = buffs;
     }
 
     @Override
     public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
-        if (args.length == 0 || "help".equalsIgnoreCase(args[0])) {
+        if (args.length == 0) {
+            // Players land on the inventory panel; a console sender keeps the text help.
+            if (sender instanceof Player) {
+                gui.openMain((Player) sender);
+            } else {
+                help(sender);
+            }
+            return true;
+        }
+        if ("help".equalsIgnoreCase(args[0])) {
             help(sender);
             return true;
         }
@@ -97,6 +115,7 @@ public final class GuildCommand implements CommandExecutor, TabCompleter {
             else if ("disband".equals(sub)) disband(player);
             else if ("rename".equals(sub)) rename(player, args);
             else if ("tag".equals(sub)) tag(player, args);
+            else if ("tagcolor".equals(sub)) tagColor(player, args);
             else if ("motd".equals(sub)) motd(player, args);
             else if ("chat".equals(sub)) chat(player, args, false);
             else if ("officerchat".equals(sub)) chat(player, args, true);
@@ -115,6 +134,7 @@ public final class GuildCommand implements CommandExecutor, TabCompleter {
             else if ("online".equals(sub)) online(player);
             else if ("top".equals(sub)) top(player);
             else if ("gui".equals(sub)) gui.openMain(player);
+            else if ("activity".equals(sub)) gui.openActivity(player);
             else messages.send(player, "error.usage", "/guild help");
         } catch (GuildServiceException exception) {
             sender.sendMessage(messages.get("prefix") + org.bukkit.ChatColor.RED + exception.getMessage());
@@ -131,6 +151,7 @@ public final class GuildCommand implements CommandExecutor, TabCompleter {
         messages.send(sender, "help.line");
         messages.send(sender, "help.line2");
         messages.send(sender, "help.line3");
+        messages.send(sender, "help.line4");
     }
 
     private void create(Player player, String[] args) {
@@ -332,10 +353,36 @@ public final class GuildCommand implements CommandExecutor, TabCompleter {
     private void tag(Player player, String[] args) {
         if (!features.isTagEnabled()) { messages.send(player, "error.feature-disabled"); return; }
         GuildView guild = ownGuild(player);
-        if (guild == null || !authorizer.require(player, guild.getId(), GuildPermissionKey.ADMIN, messages)) return;
+        if (guild == null || !authorizer.require(player, guild.getId(), GuildPermissionKey.TAG_EDIT, messages)) return;
         if (args.length < 2) { usage(player, "/guild tag <标签>"); return; }
         complete(player, operations.setTag(guild.getId(), join(args, 1)), new Consumer<Void>() {
             @Override public void accept(Void ignored) { messages.send(player, "guild.tag-set"); }
+        });
+    }
+
+    /** Only the 16 legacy color codes or "clear" are accepted; clear restores inline tag formatting. */
+    private void tagColor(Player player, String[] args) {
+        if (!features.isTagEnabled()) { messages.send(player, "error.feature-disabled"); return; }
+        GuildView guild = ownGuild(player);
+        if (guild == null || !authorizer.require(player, guild.getId(), GuildPermissionKey.TAG_EDIT, messages)) return;
+        if (args.length != 2) { usage(player, "/guild tagcolor <&0-&f|clear>"); return; }
+        String input = args[1].trim();
+        if ("clear".equalsIgnoreCase(input)) {
+            complete(player, operations.setTagColor(guild.getId(), ""), new Consumer<Void>() {
+                @Override public void accept(Void ignored) { messages.send(player, "guild.tagcolor-cleared"); }
+            });
+            return;
+        }
+        if (input.length() == 3 && input.charAt(0) == LegacyColorCodec.SECTION_MARKER) {
+            input = LegacyColorCodec.LEGACY_MARKER + input.substring(1);
+        }
+        if (!LegacyColorCodec.isSingleColor(input)) {
+            messages.send(player, "guild.tagcolor-invalid");
+            return;
+        }
+        final String color = input.toLowerCase(Locale.ROOT);
+        complete(player, operations.setTagColor(guild.getId(), color), new Consumer<Void>() {
+            @Override public void accept(Void ignored) { messages.send(player, "guild.tagcolor-set", color); }
         });
     }
 
@@ -417,7 +464,7 @@ public final class GuildCommand implements CommandExecutor, TabCompleter {
     private void permission(Player player, String[] args) {
         GuildView guild = ownGuild(player);
         if (guild == null || !authorizer.require(player, guild.getId(), GuildPermissionKey.ADMIN, messages)) return;
-        if (args.length != 3) { usage(player, "/guild permission <rename|title_edit|title_color|member_manage|invite|kick|admin> <角色>"); return; }
+        if (args.length != 3) { usage(player, "/guild permission <rename|tag_edit|title_edit|title_color|member_manage|invite|kick|admin> <角色>"); return; }
         GuildPermissionKey key = GuildPermissionKey.valueOf(args[1].replace('-', '_').toUpperCase(Locale.ROOT));
         GuildRole role = GuildRole.valueOf(args[2].toUpperCase(Locale.ROOT));
         complete(player, operations.setPermissionMinimumRole(guild.getId(), key, role), new Consumer<Void>() {
@@ -537,6 +584,7 @@ public final class GuildCommand implements CommandExecutor, TabCompleter {
     }
 
     private boolean admin(final CommandSender sender, String[] args) {
+        if (adminExtensions != null && adminExtensions.apply(sender, args)) return true;
         if (!sender.hasPermission("guild.admin")) { messages.send(sender, "error.no-permission"); return true; }
         String action = args.length > 1 ? args[1].toLowerCase(Locale.ROOT) : "status";
         if ("status".equals(action)) {
@@ -552,6 +600,7 @@ public final class GuildCommand implements CommandExecutor, TabCompleter {
             GuildView guild = adminGuild(join(args, 2));
             messages.send(sender, "admin.info", guild.getId(), guild.getName(), guild.getOwnerId(), guild.getLevel(),
                     guild.getMemberCount(), guild.getBankBalance(), guild.getExperience());
+            sender.sendMessage("公会修订号 " + service.getGuildRevision(guild.getId()));
         } else if ("members".equals(action)) {
             if (args.length < 3) { usage(sender, "/guild admin members <公会ID|名称>"); return true; }
             GuildView guild = adminGuild(join(args, 2));
@@ -571,6 +620,11 @@ public final class GuildCommand implements CommandExecutor, TabCompleter {
                 messages.send(sender, "admin.player", nameOf(target.getUniqueId()), target.getUniqueId(), guild.getId(), guild.getName(),
                         member == null ? "" : member.getRole());
             }
+        } else if ("buff".equals(action)) {
+            if (args.length != 3 || !"reload".equalsIgnoreCase(args[2])) { usage(sender, "/guild admin buff reload"); return true; }
+            reloadBuffs(sender);
+        } else if ("flush".equals(action)) {
+            completeSender(sender, operations.flushStorage(), ignored -> sender.sendMessage("SodaGuild 已刷新存储。"));
         } else if ("dbcheck".equals(action) || "repair".equals(action)) {
             final boolean repairRequested = "repair".equals(action);
             completeSender(sender, operations.inspectDatabase(), new Consumer<IntegrityReport>() {
@@ -583,9 +637,35 @@ public final class GuildCommand implements CommandExecutor, TabCompleter {
                 }
             });
         } else {
-            usage(sender, "/guild admin <status|dbcheck|list|info|members|player|repair>");
+            usage(sender, "/sodaguild admin <gui|status|flush|buff|dbcheck|list|info|members|player|repair|storage|activity|level|experience|delete>");
         }
         return true;
+    }
+
+    /** Asynchronous buff.yml reload; every outcome is reported on the primary thread. */
+    private void reloadBuffs(final CommandSender sender) {
+        if (buffs == null) {
+            messages.send(sender, "admin.buff-reload-failed", "BUFF 服务未启用");
+            return;
+        }
+        buffs.reloadAsync(new GuildBuffService.ReloadListener() {
+            @Override public void onReloadResult(GuildBuffService.ReloadOutcome outcome, String detail) {
+                switch (outcome) {
+                    case SUCCESS:
+                        messages.send(sender, "admin.buff-reload-success");
+                        break;
+                    case BUSY:
+                        messages.send(sender, "admin.buff-reload-busy");
+                        break;
+                    case UNAVAILABLE:
+                        messages.send(sender, "admin.buff-reload-failed", detail == null ? "" : detail);
+                        break;
+                    default:
+                        messages.send(sender, "admin.buff-reload-failed", detail == null ? "" : detail);
+                        break;
+                }
+            }
+        });
     }
 
     private GuildView adminGuild(String identifier) {
@@ -692,12 +772,21 @@ public final class GuildCommand implements CommandExecutor, TabCompleter {
 
     @Override
     public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
-        if (args.length == 1) return prefix(args[0], Arrays.asList("help", "create", "info", "list", "listguilds", "join", "request", "requests", "invite", "accept", "decline", "leave", "kick", "promote", "demote", "transfer", "disband", "rename", "tag", "motd", "chat", "officerchat", "balance", "bank", "deposit", "withdraw", "upgrade", "mute", "unmute", "permission", "member", "title", "settings", "online", "top", "gui", "admin"));
+        if (args.length == 1) return prefix(args[0], Arrays.asList("help", "create", "info", "list", "listguilds", "join", "request", "requests", "invite", "accept", "decline", "leave", "kick", "promote", "demote", "transfer", "disband", "rename", "tag", "tagcolor", "motd", "chat", "officerchat", "balance", "bank", "deposit", "withdraw", "upgrade", "mute", "unmute", "permission", "member", "title", "settings", "online", "top", "gui", "activity", "admin"));
         if (args.length == 2 && "request".equalsIgnoreCase(args[0])) return prefix(args[1], Arrays.asList("cancel"));
+        if (args.length == 2 && "tagcolor".equalsIgnoreCase(args[0])) {
+            List<String> colors = new ArrayList<String>();
+            colors.add("clear");
+            for (int index = 0; index < LegacyColorCodec.COLORS.length(); index++) {
+                colors.add("&" + LegacyColorCodec.COLORS.charAt(index));
+            }
+            return prefix(args[1], colors);
+        }
         if (args.length == 2 && "title".equalsIgnoreCase(args[0])) return prefix(args[1], Arrays.asList("set", "clear", "default", "color"));
         if (args.length == 2 && "member".equalsIgnoreCase(args[0])) return prefix(args[1], Arrays.asList("title", "nickname"));
         if (args.length == 2 && "settings".equalsIgnoreCase(args[0])) return prefix(args[1], Arrays.asList("invites", "notify"));
-        if (args.length == 2 && "admin".equalsIgnoreCase(args[0])) return prefix(args[1], Arrays.asList("status", "dbcheck", "list", "info", "members", "player", "repair"));
+        if (args.length == 2 && "admin".equalsIgnoreCase(args[0])) return prefix(args[1], Arrays.asList("gui", "status", "flush", "buff", "dbcheck", "list", "info", "members", "player", "repair", "storage", "activity", "level", "experience", "delete"));
+        if (args.length == 3 && "admin".equalsIgnoreCase(args[0]) && "buff".equalsIgnoreCase(args[1])) return prefix(args[2], Arrays.asList("reload"));
         return Collections.emptyList();
     }
 

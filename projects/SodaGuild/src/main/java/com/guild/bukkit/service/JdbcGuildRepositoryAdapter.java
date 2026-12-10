@@ -10,6 +10,7 @@ import com.guild.persistence.PersistenceException;
 import com.guild.persistence.PlayerSettingsRepository;
 import com.guild.persistence.DatabaseDiagnostics;
 import com.guild.persistence.IntegrityReport;
+import com.guild.persistence.SchemaExtension;
 import com.guild.persistence.StorageConfig;
 import com.zaxxer.hikari.HikariDataSource;
 
@@ -30,6 +31,7 @@ public final class JdbcGuildRepositoryAdapter implements GuildRepository {
     private final StorageConfig storage;
     private final boolean autoMigrate;
     private final Path migrationBackupDirectory;
+    private final List<SchemaExtension> schemaExtensions;
     private HikariDataSource dataSource;
     private com.guild.persistence.GuildRepository delegate;
     private com.guild.persistence.GuildBankRepository bankRepository;
@@ -47,6 +49,14 @@ public final class JdbcGuildRepositoryAdapter implements GuildRepository {
      *                                 null retains the migration service's sibling-file default.
      */
     public JdbcGuildRepositoryAdapter(StorageConfig storage, boolean autoMigrate, Path migrationBackupDirectory) {
+        this(storage, autoMigrate, migrationBackupDirectory, null);
+    }
+
+    /**
+     * @param schemaExtensions module tables created alongside the core v4 layout; may be empty.
+     */
+    public JdbcGuildRepositoryAdapter(StorageConfig storage, boolean autoMigrate, Path migrationBackupDirectory,
+                                      Iterable<SchemaExtension> schemaExtensions) {
         if (storage == null) {
             throw new NullPointerException("storage");
         }
@@ -54,6 +64,16 @@ public final class JdbcGuildRepositoryAdapter implements GuildRepository {
         this.autoMigrate = autoMigrate;
         this.migrationBackupDirectory = migrationBackupDirectory == null ? null
                 : migrationBackupDirectory.toAbsolutePath().normalize();
+        List<SchemaExtension> extensions = new ArrayList<SchemaExtension>();
+        if (schemaExtensions != null) {
+            for (SchemaExtension extension : schemaExtensions) {
+                if (extension == null) {
+                    throw new NullPointerException("extension");
+                }
+                extensions.add(extension);
+            }
+        }
+        this.schemaExtensions = extensions;
     }
 
     @Override
@@ -68,7 +88,8 @@ public final class JdbcGuildRepositoryAdapter implements GuildRepository {
         try {
             opened = DataSourceFactory.create(storage);
             if (autoMigrate) {
-                MigrationService migrations = new MigrationService(opened, storage, java.time.Clock.systemUTC(), migrationBackupDirectory);
+                MigrationService migrations = new MigrationService(opened, storage, java.time.Clock.systemUTC(),
+                        migrationBackupDirectory, schemaExtensions);
                 migrationReport = migrations.migrate();
             } else {
                 verifyCurrentSchema(opened);
@@ -170,6 +191,12 @@ public final class JdbcGuildRepositoryAdapter implements GuildRepository {
     public PlayerSettingsRepository getPlayerSettingsRepository() {
         requireOpen();
         return playerSettingsRepository;
+    }
+
+    /** Shares the single opened pool with module repositories; never returns a second datasource. */
+    public javax.sql.DataSource getDataSource() {
+        requireOpen();
+        return dataSource;
     }
 
     /** Runs DatabaseDiagnostics on the caller's database worker thread. */

@@ -1,3 +1,57 @@
 enabled: false
 check-interval-seconds: 60
 levels: {}
+# 可选药水示例。启用普通 BUFF 后，将例子放在 levels 下。等级精确匹配。
+#   '5':
+#     type: POTION
+#     grant-interval-seconds: 55
+#     duration-seconds: 60
+#     effects:
+#       - 'SPEED:0'  # 速度 I
+# Optional Pixelmon 8.4.2 gameplay. Every switch below is independent and defaults to false,
+# so a server without Pixelmon keeps the plugin's ordinary behaviour. Levels are cumulative
+# thresholds keyed by guild level; the highest tier the guild reaches applies.
+# Percent values are clamped to a hard cap of 5, catch-combo-baseline to 3 first captures.
+pixelmon:
+  enabled: false
+  battle-experience:
+    enabled: false
+    levels:
+      - "5:2"
+      - "10:3"
+      - "20:5"
+  catch-combo-baseline:
+    enabled: false
+    levels:
+      - "10:2"
+      - "20:3"
+  capture-rate:
+    enabled: false
+    levels:
+      - "5:2"
+      - "10:3"
+      - "20:5"
+  breeding-speed:
+    enabled: false
+    levels:
+      - "5:2"
+      - "10:3"
+      - "20:5"
+  move-skill-cooldown:
+    enabled: false
+    levels:
+      - "5:2"
+      - "10:3"
+      - "20:5"
+  extra-evs:
+    enabled: false
+    levels:
+      - "5:2"
+      - "10:3"
+      - "20:5"
+  egg-hatching:
+    enabled: false
+    levels:
+      - "5:2"
+      - "10:3"
+      - "20:5"

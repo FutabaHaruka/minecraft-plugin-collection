@@ -18,6 +18,7 @@ final class StartupConfig {
     final boolean legacy;
     final boolean explicitStorage;
     final StorageConfig storage;
+    final StorageConfig restoreTarget;
     final Path database;
     final Path backupDirectory;
     final boolean autoMigrate;
@@ -55,32 +56,32 @@ final class StartupConfig {
             }
             database = directory.resolve(LEGACY_DATABASE);
             storage = StorageConfig.sqlite(database);
+            restoreTarget = null;
         } else {
             section(yaml, "storage", false);
-            section(yaml, "storage.mysql", false);
             String type = text(yaml, "storage.type", "sqlite", false).toLowerCase(Locale.ROOT);
-            int poolSize = integer(yaml, "storage.mysql.pool-size", 8, 1, Integer.MAX_VALUE);
+            boolean allowNewDatabase = bool(yaml, "storage.initialize-empty-database", false);
             if ("sqlite".equals(type)) {
+                // Retained for compatibility: storage.mysql.pool-size historically bounded every backend.
+                int poolSize = integer(yaml, "storage.mysql.pool-size", 8, 1, Integer.MAX_VALUE);
                 database = relative(directory, text(yaml, "storage.sqlite-file", "guilds.db", false), "storage.sqlite-file");
                 storage = StorageConfig.sqlite(database).withMaximumPoolSize(poolSize);
-            } else if ("mysql".equals(type)) {
-                section(yaml, "storage.mysql", true);
-                String host = text(yaml, "storage.mysql.host", null, false);
-                if (!host.matches("[A-Za-z0-9_.-]+|\\[[0-9A-Fa-f:.]+\\]")) {
-                    throw invalid("storage.mysql.host", "必须为主机名、IPv4 或用方括号包围的 IPv6 地址");
-                }
-                String name = text(yaml, "storage.mysql.database", null, false);
-                if (!name.matches("[A-Za-z0-9_$-]+")) {
-                    throw invalid("storage.mysql.database", "包含 JDBC URL 不支持的库名字符");
-                }
-                int port = integer(yaml, "storage.mysql.port", 3306, 1, 65535);
+            } else if ("mysql".equals(type) || "mariadb".equals(type) || "postgresql".equals(type)) {
+                String section = "storage." + type;
+                section(yaml, section, true);
+                String host = host(yaml, section);
+                String name = databaseName(yaml, section);
+                int port = integer(yaml, section + ".port", "postgresql".equals(type) ? 5432 : 3306, 1, 65535);
+                int poolSize = integer(yaml, section + ".pool-size", 8, 1, Integer.MAX_VALUE);
+                String username = text(yaml, section + ".username", null, false);
+                String password = text(yaml, section + ".password", "", true);
                 database = null;
-                storage = StorageConfig.mysql(host, port, name,
-                        text(yaml, "storage.mysql.username", null, false),
-                        text(yaml, "storage.mysql.password", "", true)).withMaximumPoolSize(poolSize);
+                storage = server(type, host, port, name, username, password, section)
+                        .withMaximumPoolSize(poolSize).withAllowNewDatabase(allowNewDatabase);
             } else {
-                throw invalid("storage.type", "必须为 sqlite 或 mysql");
+                throw invalid("storage.type", "必须为 sqlite、mysql、mariadb 或 postgresql");
             }
+            restoreTarget = restoreTarget(yaml, storage);
         }
         if (database != null && backupDirectory.startsWith(database)) {
             throw invalid("migration.backup-directory", "不能与 SQLite 路径重叠");
@@ -97,6 +98,66 @@ final class StartupConfig {
             throw new IOException("无法解析 " + name + "。请检查 YAML 格式。");
         }
         return result;
+    }
+
+    private static String host(YamlConfiguration yaml, String section) {
+        String host = text(yaml, section + ".host", null, false);
+        if (!host.matches("[A-Za-z0-9_.-]+|\\[[0-9A-Fa-f:.]+\\]")) {
+            throw invalid(section + ".host", "必须为主机名、IPv4 或用方括号包围的 IPv6 地址");
+        }
+        return host;
+    }
+
+    private static String databaseName(YamlConfiguration yaml, String section) {
+        String name = text(yaml, section + ".database", null, false);
+        if (!name.matches("[A-Za-z0-9_$-]+")) {
+            throw invalid(section + ".database", "包含 JDBC URL 不支持的库名字符");
+        }
+        return name;
+    }
+
+    private static StorageConfig server(String type, String host, int port, String database, String username,
+                                        String password, String section) {
+        if ("mysql".equals(type)) {
+            return StorageConfig.mysql(host, port, database, username, password);
+        }
+        if ("mariadb".equals(type)) {
+            return StorageConfig.mariadb(host, port, database, username, password);
+        }
+        if ("postgresql".equals(type)) {
+            return StorageConfig.postgresql(host, port, database, username, password);
+        }
+        throw invalid(section + ".type", "远程存储只支持 mysql、mariadb 或 postgresql");
+    }
+
+    /**
+     * Parses the optional {@code storage.restore-target} section with the same field layout as the
+     * active storage, so a snapshot import can address an isolated server database. Credentials come
+     * only from this file; no runtime input path is accepted.
+     */
+    private static StorageConfig restoreTarget(YamlConfiguration yaml, StorageConfig active) {
+        String key = "storage.restore-target";
+        if (yaml.get(key) == null) {
+            return null;
+        }
+        section(yaml, key, true);
+        String type = text(yaml, key + ".type", null, false).toLowerCase(Locale.ROOT);
+        if (!"mysql".equals(type) && !"mariadb".equals(type) && !"postgresql".equals(type)) {
+            throw invalid(key + ".type", "必须为 mysql、mariadb 或 postgresql。本地文件目标请直接使用快照文件");
+        }
+        String host = host(yaml, key);
+        String name = databaseName(yaml, key);
+        int port = integer(yaml, key + ".port", "postgresql".equals(type) ? 5432 : 3306, 1, 65535);
+        int poolSize = integer(yaml, key + ".pool-size", 4, 1, Integer.MAX_VALUE);
+        String username = text(yaml, key + ".username", null, false);
+        String password = text(yaml, key + ".password", "", true);
+        boolean allowNewDatabase = bool(yaml, key + ".initialize-empty-database", true);
+        if (active != null && !active.isSqlite() && active.getHost().equalsIgnoreCase(host)
+                && active.getPort() == port && active.getDatabase().equalsIgnoreCase(name)) {
+            throw invalid(key, "不能与当前启用的存储指向同一个数据库");
+        }
+        return server(type, host, port, name, username, password, key)
+                .withMaximumPoolSize(poolSize).withAllowNewDatabase(allowNewDatabase);
     }
 
     private static Path relative(Path directory, String value, String key) {

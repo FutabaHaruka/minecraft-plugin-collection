@@ -1,33 +1,40 @@
 package com.guild.bukkit.placeholder;
 
+import com.guild.bukkit.placeholder.GuildDisplaySnapshots.Display;
 import com.guild.bukkit.service.BukkitGuildService;
 import com.guild.bukkit.service.EconomyGateway;
 import com.guild.bukkit.service.GuildUpgradeRules;
 import com.guild.bukkit.service.GuildView;
-import com.guild.core.LegacyColorCodec;
-import me.clip.placeholderapi.expansion.PlaceholderExpansion;
 import org.bukkit.Bukkit;
 import org.bukkit.OfflinePlayer;
 
-/** PlaceholderAPI adapter based on stable service IDs and immutable snapshots. */
-public final class GuildPlaceholderExpansion extends PlaceholderExpansion {
+import java.util.Locale;
+import java.util.UUID;
+
+/**
+ * PlaceholderAPI adapter.
+ *
+ * <p>Chat-facing values are answered from the immutable {@link GuildDisplaySnapshots} entries, so an
+ * asynchronous chat plugin only ever calls {@link OfflinePlayer#getUniqueId()} plus one map lookup.
+ * Values that need the live aggregate (bank, contributions, MOTD, ...) stay primary-thread only and
+ * return an empty string otherwise, exactly as before.</p>
+ */
+public final class GuildPlaceholderExpansion extends me.clip.placeholderapi.expansion.PlaceholderExpansion {
     private final BukkitGuildService service;
     private final EconomyGateway economy;
     private final GuildUpgradeRules upgradeRules;
-    private final String namePrefix;
-    private final String nameSuffix;
+    private final GuildDisplaySnapshots displaySnapshots;
     private final String version;
 
     public GuildPlaceholderExpansion(BukkitGuildService service, EconomyGateway economy, GuildUpgradeRules upgradeRules,
-                                     String namePrefix, String nameSuffix, String version) {
-        if (service == null || economy == null || upgradeRules == null) {
-            throw new NullPointerException("service, economy and upgradeRules are required");
+                                     GuildDisplaySnapshots displaySnapshots, String version) {
+        if (service == null || economy == null || upgradeRules == null || displaySnapshots == null) {
+            throw new NullPointerException("service, economy, upgradeRules and displaySnapshots are required");
         }
         this.service = service;
         this.economy = economy;
         this.upgradeRules = upgradeRules;
-        this.namePrefix = LegacyColorCodec.translate(namePrefix == null ? "" : LegacyColorCodec.normalize(namePrefix));
-        this.nameSuffix = LegacyColorCodec.translate(nameSuffix == null ? "" : LegacyColorCodec.normalize(nameSuffix));
+        this.displaySnapshots = displaySnapshots;
         this.version = version;
     }
 
@@ -38,26 +45,29 @@ public final class GuildPlaceholderExpansion extends PlaceholderExpansion {
 
     @Override
     public String onRequest(OfflinePlayer player, String parameter) {
-        // PAPI may be queried by third-party async code. The live Bukkit/service view is main-thread only.
-        if (!Bukkit.isPrimaryThread() || player == null || parameter == null) return "";
-        GuildView guild = service.findByMember(player.getUniqueId()).orElse(null);
-        String key = parameter.toLowerCase(java.util.Locale.ROOT);
-        if ("has_guild".equals(key) || "is_member".equals(key)) return Boolean.toString(guild != null);
+        if (player == null || parameter == null) return "";
+        UUID playerId = player.getUniqueId();
+        String key = parameter.toLowerCase(Locale.ROOT);
+        Display display = displaySnapshots.find(playerId);
+        GuildView guild = null;
+        if (Bukkit.isPrimaryThread()) {
+            guild = service.findByMember(playerId).orElse(null);
+            // Safety net for the window where the live cache knows a guild that is not published yet.
+            if (display == null && guild != null) display = displaySnapshots.describe(guild);
+        }
+        if ("has_guild".equals(key) || "is_member".equals(key)) return Boolean.toString(display != null);
+        if (display != null) {
+            String chatValue = chatPlaceholder(display, key);
+            if (chatValue != null) return chatValue;
+        }
+        // Everything below reads the live aggregate and is therefore primary-thread only.
         if (guild == null) return "";
-        GuildView.MemberView member = guild.getMember(player.getUniqueId());
-        if ("id".equals(key)) return Long.toString(guild.getId());
-        if ("name".equals(key)) return namePrefix + LegacyColorCodec.translate(guild.getName()) + nameSuffix;
-        if ("tag".equals(key)) return guild.getTagLegacy();
-        if ("tag_color".equals(key)) return firstColor(guild.getTag());
-        // Guild has no separately persisted name-color field. The first actual color
-        // code in its validated legacy display name is the deterministic fallback.
-        if ("name_color".equals(key) || "name_colour".equals(key)) return firstColor(guild.getName());
-        if ("level".equals(key)) return Integer.toString(guild.getLevel());
+        GuildView.MemberView member = guild.getMember(playerId);
         if ("experience".equals(key)) return Long.toString(guild.getExperience());
         if ("required_experience".equals(key)) return Long.toString(requiredExperience(guild));
         if ("owner".equals(key)) return ownerName(guild.getOwnerId());
         if ("member_count".equals(key)) return Integer.toString(guild.getMemberCount());
-        if ("motd".equals(key)) return LegacyColorCodec.translate(guild.getMotd());
+        if ("motd".equals(key)) return GuildChatFormats.translate(guild.getMotd());
         if ("bank_balance".equals(key)) return Long.toString(guild.getBankBalance());
         if ("currency".equals(key)) return economy.currencyName();
         if (member == null) return "";
@@ -66,10 +76,23 @@ public final class GuildPlaceholderExpansion extends PlaceholderExpansion {
         if ("contribution".equals(key)) return Long.toString(member.getContribution());
         if ("daily_contribution".equals(key)) return Long.toString(member.getDailyContribution());
         if ("joined_time".equals(key)) return Long.toString(member.getJoinedAt().toEpochMilli());
-        if ("is_owner".equals(key)) return Boolean.toString(guild.getOwnerId().equals(player.getUniqueId()));
+        if ("is_owner".equals(key)) return Boolean.toString(guild.getOwnerId().equals(playerId));
         if ("is_officer".equals(key)) return Boolean.toString(member.getRoleLevel() >= 1);
         if ("title".equals(key)) return member.getTitle();
         if ("title_plain".equals(key)) return member.getTitlePlain();
+        return null;
+    }
+
+    /** Chat values served from the snapshot; {@code null} means the key is not a chat placeholder. */
+    private String chatPlaceholder(Display display, String key) {
+        if ("id".equals(key)) return Long.toString(display.getGuildId());
+        if ("name".equals(key)) return display.getName();
+        if ("name_plain".equals(key)) return display.getNamePlain();
+        if ("name_color".equals(key) || "name_colour".equals(key)) return display.getNameColor();
+        if ("tag".equals(key)) return display.getTag();
+        if ("tag_color".equals(key)) return display.getTagColor();
+        if ("chat_prefix".equals(key)) return display.getChatPrefix();
+        if ("level".equals(key)) return Integer.toString(display.getLevel());
         return null;
     }
 
@@ -82,21 +105,8 @@ public final class GuildPlaceholderExpansion extends PlaceholderExpansion {
         return threshold > guild.getExperience() ? threshold : 0L;
     }
 
-    private String ownerName(java.util.UUID ownerId) {
-        String name = org.bukkit.Bukkit.getOfflinePlayer(ownerId).getName();
+    private String ownerName(UUID ownerId) {
+        String name = Bukkit.getOfflinePlayer(ownerId).getName();
         return name == null ? ownerId.toString() : name;
-    }
-
-    /** Returns a translated color code, never a formatting prefix such as &l. */
-    private String firstColor(String value) {
-        String normalized = LegacyColorCodec.normalize(value);
-        for (int index = 0; index + 1 < normalized.length(); index++) {
-            if (normalized.charAt(index) != '&') continue;
-            char code = normalized.charAt(++index);
-            if ((code >= '0' && code <= '9') || (code >= 'a' && code <= 'f')) {
-                return LegacyColorCodec.translate("&" + code);
-            }
-        }
-        return "";
     }
 }

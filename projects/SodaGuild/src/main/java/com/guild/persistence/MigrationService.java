@@ -35,6 +35,8 @@ public final class MigrationService {
     private final Clock clock;
     private final Path configuredSqlitePath;
     private final Path backupDirectory;
+    private final List<SchemaExtension> extensions;
+    private final boolean allowNewDatabase;
 
     public MigrationService(DataSource dataSource) { this(dataSource, Clock.systemUTC(), null); }
     public MigrationService(DataSource dataSource, Clock clock) { this(dataSource, clock, null); }
@@ -42,17 +44,39 @@ public final class MigrationService {
         this(dataSource, config, clock, null);
     }
     public MigrationService(DataSource dataSource, StorageConfig config, Clock clock, Path backupDirectory) {
-        this(dataSource, clock, config != null && config.getType() == StorageConfig.Type.SQLITE ? config.getSqlitePath() : null, backupDirectory);
+        this(dataSource, config, clock, backupDirectory, null);
+    }
+    public MigrationService(DataSource dataSource, StorageConfig config, Clock clock, Path backupDirectory,
+                            Iterable<SchemaExtension> extensions) {
+        this(dataSource, clock, config != null && config.getType() == StorageConfig.Type.SQLITE ? config.getSqlitePath() : null,
+                backupDirectory, extensions, config == null || config.isAllowNewDatabase());
     }
     public MigrationService(DataSource dataSource, Clock clock, Path sqlitePath) {
         this(dataSource, clock, sqlitePath, null);
     }
-    private MigrationService(DataSource dataSource, Clock clock, Path sqlitePath, Path backupDirectory) {
+    public MigrationService(DataSource dataSource, Clock clock, Path sqlitePath, Iterable<SchemaExtension> extensions) {
+        this(dataSource, clock, sqlitePath, null, extensions, true);
+    }
+    private MigrationService(DataSource dataSource, Clock clock, Path sqlitePath, Path backupDirectory,
+                             Iterable<SchemaExtension> extensions, boolean allowNewDatabase) {
         if (dataSource == null || clock == null) { throw new NullPointerException(dataSource == null ? "dataSource" : "clock"); }
         this.dataSource = dataSource;
         this.clock = clock;
         this.configuredSqlitePath = sqlitePath;
         this.backupDirectory = backupDirectory;
+        this.extensions = copyOf(extensions);
+        this.allowNewDatabase = allowNewDatabase;
+    }
+
+    private static List<SchemaExtension> copyOf(Iterable<SchemaExtension> extensions) {
+        List<SchemaExtension> copy = new ArrayList<SchemaExtension>();
+        if (extensions != null) {
+            for (SchemaExtension extension : extensions) {
+                if (extension == null) { throw new NullPointerException("extension"); }
+                copy.add(extension);
+            }
+        }
+        return copy;
     }
 
     public MigrationReport migrate() {
@@ -63,13 +87,16 @@ public final class MigrationService {
                 return bootstrap(connection, dialect);
             }
             if (JdbcSupport.columnExists(connection, "guilds", "guild_id")) {
+                SchemaV4.ensure(connection, dialect, extensions);
                 return currentReport(connection);
             }
             if (!JdbcSupport.columnExists(connection, "guilds", "name")) {
                 throw new PersistenceException("guilds exists but is neither v3 nor v4");
             }
             if (dialect != DatabaseDialect.SQLITE) {
-                throw new PersistenceException("Automatic v3 migration supports SQLite only. The configured MySQL database has a legacy guilds(name) table. Keep it intact and verify the original v3 SQLite database and storage settings before continuing.");
+                throw new PersistenceException("Automatic v3 migration supports SQLite only. The configured "
+                        + dialect.displayName() + " database has a legacy guilds(name) table. Keep it intact and verify "
+                        + "the original v3 SQLite database and storage settings before continuing.");
             }
             return migrateSqlite(connection);
         } catch (SQLException exception) {
@@ -101,7 +128,7 @@ public final class MigrationService {
                 throw new PersistenceException("SQLite v3 database changed during preflight or backup. Stop other writers and retry migration.");
             }
             renameLegacyTables(connection);
-            SchemaV4.create(connection, DatabaseDialect.SQLITE);
+            SchemaV4.create(connection, DatabaseDialect.SQLITE, extensions);
             migrateRows(connection, legacy);
             validateMigratedRows(connection, legacy);
             writeHistory(connection, "migrated v3 name-keyed tables; legacy tables retained; permissions retained only in guild_permissions_v3_legacy: " + legacy.legacyOnlyPermissions);
@@ -128,13 +155,28 @@ public final class MigrationService {
                 throw new PersistenceException("Incomplete guild schema: guilds is missing but " + table + " exists. Verify the database and restore a complete backup before retrying.");
             }
         }
+        for (SchemaExtension extension : extensions) {
+            for (String table : extension.tables()) {
+                if (JdbcSupport.tableExists(connection, table)) {
+                    throw new PersistenceException("Incomplete guild schema: guilds is missing but " + table + " from module '"
+                            + extension.name() + "' exists. Verify the database and restore a complete backup before retrying, "
+                            + "or drop that module's residue to start a deliberately empty installation.");
+                }
+            }
+        }
     }
 
     private MigrationReport bootstrap(Connection connection, DatabaseDialect dialect) throws SQLException {
+        if (dialect != DatabaseDialect.SQLITE && !allowNewDatabase) {
+            // Changing storage.type must never start a plugin on an empty external database.
+            throw new PersistenceException("The configured " + dialect.displayName() + " database has no guilds table and "
+                    + "storage.initialize-empty-database is false. Restore or import a verified snapshot into this database, "
+                    + "or set storage.initialize-empty-database: true only when this really is a new installation.");
+        }
         boolean autoCommit = connection.getAutoCommit();
         connection.setAutoCommit(false);
         try {
-            SchemaV4.create(connection, dialect);
+            SchemaV4.create(connection, dialect, extensions);
             writeHistory(connection, "created empty v4 schema");
             connection.commit();
             return new MigrationReport(true, false, 0L, 0L, 0L, 0L, 0L, null, null);

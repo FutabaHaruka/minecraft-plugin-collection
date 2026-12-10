@@ -1,6 +1,6 @@
 # SodaGuild API 写入兼容性
 
-SodaGuild 4.0.0-rc1 保留 `com.guild.api` 包名。`GuildAPI` 的写入操作必须使用以下异步方法。
+SodaGuild v4 保留 `com.guild.api` 包名。`GuildAPI` 的写入操作必须使用以下异步方法。
 
 - `createGuildAsync`
 - `disbandGuildAsync`

@@ -12,7 +12,6 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.sql.Statement;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.EnumMap;
@@ -44,7 +43,7 @@ public final class GuildRepository {
                     throw new DuplicateGuildNameException(name.getNormalized());
                 }
                 long now = System.currentTimeMillis();
-                long id = insertGuild(connection, guild, now);
+                long id = insertGuild(connection, guild, dialect);
                 replaceChildren(connection, new GuildId(id), guild, now, dialect, true);
                 return new GuildId(id);
             }
@@ -92,17 +91,18 @@ public final class GuildRepository {
                 }
                 long updatedAt = guild.getUpdatedAt();
                 PreparedStatement statement = connection.prepareStatement(
-                        "UPDATE guilds SET guild_owner=?,level=?,experience=?,daily_experience=?,tag=?,motd=?,public_guild=?,updated_at=? WHERE guild_id=?");
+                        "UPDATE guilds SET guild_owner=?,level=?,experience=?,daily_experience=?,tag=?,tag_color=?,motd=?,public_guild=?,updated_at=? WHERE guild_id=?");
                 try {
                     statement.setString(1, guild.getOwnerId().toString());
                     statement.setInt(2, guild.getLevel());
                     statement.setLong(3, guild.getExperience());
                     statement.setLong(4, guild.getDailyExperience());
                     statement.setString(5, guild.getTag());
-                    statement.setString(6, guild.getMotd());
-                    statement.setBoolean(7, guild.isPublicGuild());
-                    statement.setLong(8, updatedAt);
-                    statement.setLong(9, id.value());
+                    statement.setString(6, guild.getTagColor());
+                    statement.setString(7, guild.getMotd());
+                    statement.setBoolean(8, guild.isPublicGuild());
+                    statement.setLong(9, updatedAt);
+                    statement.setLong(10, id.value());
                     if (statement.executeUpdate() != 1) {
                         throw new OptimisticLockException(id.value());
                     }
@@ -173,6 +173,7 @@ public final class GuildRepository {
                 } finally {
                     statement.close();
                 }
+                ActivityAdminDeleteContributor.create().cancelPendingRewards(connection, guildId.value());
                 return null;
             }
         });
@@ -262,6 +263,7 @@ public final class GuildRepository {
                 Map<GuildPermissionKey, GuildRole> permissions = loadPermissions(connection, guildId);
                 long balance = loadBalance(connection, guildId);
                 return new Guild(new GuildId(guildId), name, owner, nullable(guildRow.getString("tag")),
+                        nullable(guildRow.getString("tag_color")),
                         Math.max(Guild.MIN_LEVEL, guildRow.getInt("level")), Math.max(0L, guildRow.getLong("experience")),
                         Math.max(0L, guildRow.getLong("daily_experience")), nullable(guildRow.getString("motd")),
                         guildRow.getBoolean("public_guild"), Math.max(0L, balance), Math.max(0L, guildRow.getLong("created_at")),
@@ -331,34 +333,27 @@ public final class GuildRepository {
         } finally { statement.close(); }
     }
 
-    private long insertGuild(Connection connection, Guild guild, long now) throws SQLException {
-        PreparedStatement statement = connection.prepareStatement("INSERT INTO guilds (guild_name,guild_name_plain,guild_name_normalized,guild_owner,created_at,updated_at,level,experience,daily_experience,tag,tag_color,motd,public_guild) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", Statement.RETURN_GENERATED_KEYS);
-        try {
-            GuildName name = guild.getName();
-            statement.setString(1, name.getDisplay());
-            statement.setString(2, name.getPlain());
-            statement.setString(3, name.getNormalized());
-            statement.setString(4, guild.getOwnerId().toString());
-            statement.setLong(5, guild.getCreatedAt());
-            statement.setLong(6, guild.getUpdatedAt());
-            statement.setInt(7, guild.getLevel());
-            statement.setLong(8, guild.getExperience());
-            statement.setLong(9, guild.getDailyExperience());
-            statement.setString(10, guild.getTag());
-            statement.setString(11, "");
-            statement.setString(12, guild.getMotd());
-            statement.setBoolean(13, guild.isPublicGuild());
-            if (statement.executeUpdate() != 1) {
-                throw new SQLException("Guild insert affected an unexpected number of rows");
-            }
-            ResultSet keys = statement.getGeneratedKeys();
-            try {
-                if (!keys.next()) {
-                    throw new SQLException("Guild insert returned no generated identifier");
-                }
-                return keys.getLong(1);
-            } finally { keys.close(); }
-        } finally { statement.close(); }
+    private long insertGuild(final Connection connection, final Guild guild, DatabaseDialect dialect) throws SQLException {
+        final GuildName name = guild.getName();
+        return JdbcSupport.insertReturningId(connection, dialect,
+                "INSERT INTO guilds (guild_name,guild_name_plain,guild_name_normalized,guild_owner,created_at,updated_at,level,experience,daily_experience,tag,tag_color,motd,public_guild) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "guild_id", new JdbcSupport.Binder() {
+                    @Override public void bind(PreparedStatement statement) throws SQLException {
+                        statement.setString(1, name.getDisplay());
+                        statement.setString(2, name.getPlain());
+                        statement.setString(3, name.getNormalized());
+                        statement.setString(4, guild.getOwnerId().toString());
+                        statement.setLong(5, guild.getCreatedAt());
+                        statement.setLong(6, guild.getUpdatedAt());
+                        statement.setInt(7, guild.getLevel());
+                        statement.setLong(8, guild.getExperience());
+                        statement.setLong(9, guild.getDailyExperience());
+                        statement.setString(10, guild.getTag());
+                        statement.setString(11, guild.getTagColor());
+                        statement.setString(12, guild.getMotd());
+                        statement.setBoolean(13, guild.isPublicGuild());
+                    }
+                });
     }
 
     private void replaceChildren(Connection connection, GuildId guildId, Guild guild, long now, DatabaseDialect dialect, boolean creating) throws SQLException {
@@ -376,7 +371,7 @@ public final class GuildRepository {
             bank.setLong(1, guildId.value());
             bank.setLong(2, guild.getBankBalance());
             bank.setLong(3, now);
-            if (bank.executeUpdate() != 1 && dialect == DatabaseDialect.SQLITE) {
+            if (bank.executeUpdate() != 1 && dialect.expectsSingleRowUpsertCount()) {
                 throw new SQLException("Unexpected bank upsert row count");
             }
         } finally { bank.close(); }

@@ -5,11 +5,13 @@ import com.guild.core.GuildId;
 import com.guild.core.GuildName;
 import org.junit.Test;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
 
 /** Pure unit tests: no Bukkit scheduler, server or persistence adapter is required. */
 public class RequestRegistryTest {
@@ -36,6 +38,25 @@ public class RequestRegistryTest {
         assertNull(registry.invitation(invited, 1_100L));
         assertNull(registry.request(applicant, 1_100L));
         assertEquals(0, registry.requestsForGuild(7L, 1_100L).size());
+    }
+
+    @Test
+    public void rejectingAnOldGuildRequestPreservesTheNewRequest() {
+        Guild first = new Guild(new GuildId(1L), new GuildName("First"), UUID.randomUUID());
+        Guild second = new Guild(new GuildId(2L), new GuildName("Second"), UUID.randomUUID());
+        first.setPublicGuild(false);
+        second.setPublicGuild(false);
+        BukkitGuildService service = new BukkitGuildService(new InMemoryGuildRepository(), () -> true);
+        service.startWithLoaded(Arrays.asList(first, second));
+        UUID applicant = UUID.randomUUID();
+        service.requestJoin(applicant, 1L);
+        service.cancelJoinRequest(applicant);
+        service.requestJoin(applicant, 2L);
+
+        assertThrows(GuildServiceException.class, () -> service.rejectJoinRequest(1L, applicant));
+        assertEquals(2L, service.pendingRequest(applicant).getGuildId());
+        service.rejectJoinRequest(2L, applicant);
+        assertNull(service.pendingRequest(applicant));
     }
 
     @Test

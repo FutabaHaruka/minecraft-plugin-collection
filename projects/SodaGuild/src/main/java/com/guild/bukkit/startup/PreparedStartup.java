@@ -26,6 +26,8 @@ public final class PreparedStartup implements AutoCloseable {
     }
 
     public StorageConfig getStorage() { return config.storage; }
+    /** Isolated server target for snapshot restore, or null when {@code storage.restore-target} is absent. */
+    public StorageConfig getRestoreTarget() { return config.restoreTarget; }
     public boolean isAutoMigrate() { return config.autoMigrate; }
     public Path getBackupDirectory() { return config.backupDirectory; }
     public YamlConfiguration getConfig() { return config.yaml; }

@@ -18,7 +18,8 @@ public final class GuildPermissionSet {
             GuildRole role = configuredRoles == null ? null : configuredRoles.get(key);
             if (role != null) {
                 minimumRoles.put(key, role);
-            } else if (key != GuildPermissionKey.INVITE && key != GuildPermissionKey.KICK) {
+            } else if (key != GuildPermissionKey.INVITE && key != GuildPermissionKey.KICK
+                    && key != GuildPermissionKey.TAG_EDIT) {
                 minimumRoles.put(key, key.getDefaultMinimumRole());
             }
         }
@@ -31,8 +32,12 @@ public final class GuildPermissionSet {
     public GuildRole getMinimumRole(GuildPermissionKey key) {
         requireKey(key);
         GuildRole role = minimumRoles.get(key);
-        // Existing v4 guilds and new guilds inherit member management unless explicitly configured.
-        return role == null ? minimumRoles.get(GuildPermissionKey.MEMBER_MANAGE) : role;
+        if (role != null) {
+            return role;
+        }
+        // Optional permissions inherit the existing thresholds until explicitly delegated.
+        return minimumRoles.get(key == GuildPermissionKey.TAG_EDIT ? GuildPermissionKey.ADMIN
+                : GuildPermissionKey.MEMBER_MANAGE);
     }
 
     public void setMinimumRole(GuildPermissionKey key, GuildRole role) {

@@ -18,6 +18,8 @@ public final class GuildView {
     private final String namePlain;
     private final String normalizedName;
     private final String tag;
+    private final String tagColor;
+    private final String tagDisplay;
     private final UUID ownerId;
     private final int level;
     private final long experience;
@@ -26,7 +28,8 @@ public final class GuildView {
     private final long bankBalance;
     private final List<MemberView> members;
 
-    private GuildView(long id, String name, String namePlain, String normalizedName, String tag, UUID ownerId,
+    private GuildView(long id, String name, String namePlain, String normalizedName, String tag, String tagColor,
+                      String tagDisplay, UUID ownerId,
                       int level, long experience, String motd, boolean publicGuild, long bankBalance,
                       List<MemberView> members) {
         this.id = id;
@@ -34,6 +37,8 @@ public final class GuildView {
         this.namePlain = namePlain;
         this.normalizedName = normalizedName;
         this.tag = tag;
+        this.tagColor = tagColor;
+        this.tagDisplay = tagDisplay;
         this.ownerId = ownerId;
         this.level = level;
         this.experience = experience;
@@ -49,7 +54,8 @@ public final class GuildView {
             members.add(MemberView.from(member));
         }
         return new GuildView(guild.getId().value(), guild.getName().getDisplay(), guild.getName().getPlain(),
-                guild.getName().getNormalized(), guild.getTag(), guild.getOwnerId(), guild.getLevel(),
+                guild.getName().getNormalized(), guild.getTag(), guild.getTagColor(), guild.getTagDisplay(),
+                guild.getOwnerId(), guild.getLevel(),
                 guild.getExperience(), guild.getMotd(), guild.isPublicGuild(), guild.getBankBalance(), members);
     }
 
@@ -58,7 +64,11 @@ public final class GuildView {
     public String getNamePlain() { return namePlain; }
     public String getNormalizedName() { return normalizedName; }
     public String getTag() { return tag; }
-    public String getTagLegacy() { return LegacyColorCodec.translate(tag); }
+    /** Independent color in ampersand form, or empty when the tag keeps its inline formatting. */
+    public String getTagColor() { return tagColor; }
+    /** Effective tag text in ampersand form, applying the explicit color when one is set. */
+    public String getTagDisplay() { return tagDisplay; }
+    public String getTagLegacy() { return LegacyColorCodec.translate(tagDisplay); }
     public UUID getOwnerId() { return ownerId; }
     public int getLevel() { return level; }
     public long getExperience() { return experience; }

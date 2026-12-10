@@ -2,6 +2,7 @@ package com.guild.persistence;
 
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
@@ -9,12 +10,15 @@ import java.util.logging.Level;
 import java.util.logging.Logger;
 import javax.sql.DataSource;
 
-final class JdbcSupport {
-    interface Transaction<T> { T run(Connection connection, DatabaseDialect dialect) throws SQLException; }
+public final class JdbcSupport {
+    /** Sets the parameters of an insert statement; used by {@link #insertReturningId}. */
+    public interface Binder { void bind(PreparedStatement statement) throws SQLException; }
+
+    public interface Transaction<T> { T run(Connection connection, DatabaseDialect dialect) throws SQLException; }
 
     private JdbcSupport() { }
 
-    static <T> T inTransaction(DataSource dataSource, Transaction<T> action) {
+    public static <T> T inTransaction(DataSource dataSource, Transaction<T> action) {
         T result = null;
         boolean committed = false;
         try (Connection connection = dataSource.getConnection()) {
@@ -43,7 +47,38 @@ final class JdbcSupport {
         return result;
     }
 
-    static boolean tableExists(Connection connection, String table) throws SQLException {
+    /**
+     * Inserts one row and returns its generated identifier. PostgreSQL needs an explicit
+     * {@code RETURNING} clause because its {@code getGeneratedKeys()} result describes the whole row.
+     */
+    public static long insertReturningId(Connection connection, DatabaseDialect dialect, String insertSql,
+                                         String idColumn, Binder binder) throws SQLException {
+        if (dialect == DatabaseDialect.POSTGRESQL) {
+            try (PreparedStatement statement = connection.prepareStatement(insertSql + " RETURNING " + idColumn)) {
+                binder.bind(statement);
+                try (ResultSet rows = statement.executeQuery()) {
+                    if (!rows.next()) {
+                        throw new SQLException("Insert returned no generated identifier");
+                    }
+                    return rows.getLong(1);
+                }
+            }
+        }
+        try (PreparedStatement statement = connection.prepareStatement(insertSql, Statement.RETURN_GENERATED_KEYS)) {
+            binder.bind(statement);
+            if (statement.executeUpdate() != 1) {
+                throw new SQLException("Insert affected an unexpected number of rows");
+            }
+            try (ResultSet keys = statement.getGeneratedKeys()) {
+                if (!keys.next()) {
+                    throw new SQLException("Insert returned no generated identifier");
+                }
+                return keys.getLong(1);
+            }
+        }
+    }
+
+    public static boolean tableExists(Connection connection, String table) throws SQLException {
         DatabaseMetaData metadata = connection.getMetaData();
         try (ResultSet result = metadata.getTables(connection.getCatalog(), null, table, new String[] { "TABLE" })) {
             while (result.next()) {
@@ -53,7 +88,7 @@ final class JdbcSupport {
         }
     }
 
-    static boolean columnExists(Connection connection, String table, String column) throws SQLException {
+    public static boolean columnExists(Connection connection, String table, String column) throws SQLException {
         DatabaseMetaData metadata = connection.getMetaData();
         try (ResultSet result = metadata.getColumns(connection.getCatalog(), null, table, column)) {
             while (result.next()) {
@@ -63,7 +98,7 @@ final class JdbcSupport {
         }
     }
 
-    static long count(Connection connection, String table) throws SQLException {
+    public static long count(Connection connection, String table) throws SQLException {
         Statement statement = connection.createStatement();
         try {
             ResultSet result = statement.executeQuery("SELECT COUNT(*) FROM " + table);
