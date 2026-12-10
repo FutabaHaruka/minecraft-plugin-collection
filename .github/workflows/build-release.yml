@@ -12,6 +12,7 @@ on:
       - 'HarukaExchange-v*'
       - 'ImmortalersDelightRecipeFix-v*'
       - 'MintControl-v*'
+      - 'SodaGuild-v*'
   workflow_dispatch:
 
 permissions:
@@ -99,6 +100,9 @@ jobs:
               bash "projects/$PROJECT/build-offline.sh" "$VERSION" "$out" ;;
             FakeCreativeGuard|HarukaExchange|ImmortalersDelightRecipeFix)
               bash "projects/$PROJECT/build.sh" "$VERSION" "$out" ;;
+            SodaGuild)
+              mvn -B -ntp -f "projects/$PROJECT/pom.xml" clean verify
+              cp "projects/$PROJECT/target/$JAR_NAME" "$out" ;;
             *) echo "::error::Unknown project: $PROJECT"; exit 1 ;;
           esac
       - name: Verify JAR and write SHA-256
