@@ -1,0 +1,40 @@
+name: '${project.name}'
+version: '${project.version}'
+main: com.guild.bukkit.GuildPlugin
+author: Guild Rebuild
+description: Identity-safe guild system for CatServer 1.12.2
+softdepend: [PlaceholderAPI, Vault]
+commands:
+  sodaguild:
+    description: SodaGuild main command
+    aliases: [guild, gh]
+    usage: /sodaguild help
+  guildchat:
+    description: Guild chat shortcut
+    aliases: [gc, guildc]
+    usage: /guildchat <message>
+  guildgui:
+    description: Open guild GUI
+    usage: /guildgui [bank]
+permissions:
+  guild.*:
+    default: op
+    children:
+      guild.admin: true
+      guild.create: true
+      guild.rename: true
+      guild.title.edit: true
+      guild.title.color: true
+      guild.member.manage: true
+  guild.admin:
+    default: op
+  guild.create:
+    default: true
+  guild.rename:
+    default: false
+  guild.title.edit:
+    default: false
+  guild.title.color:
+    default: false
+  guild.member.manage:
+    default: false

@@ -1,0 +1,3 @@
+enabled: false
+check-interval-seconds: 60
+levels: {}

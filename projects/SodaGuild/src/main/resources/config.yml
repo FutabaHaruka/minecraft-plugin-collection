@@ -1,0 +1,52 @@
+config-version: 4
+language: zh_cn
+storage:
+  type: sqlite # sqlite or mysql
+  sqlite-file: guilds.db
+  # MySQL requires the official Connector/J JAR on the server JVM application classpath.
+  mysql:
+    host: localhost
+    port: 3306
+    database: guild
+    username: root
+    password: ''
+    pool-size: 8
+migration:
+  auto-migrate: true
+  # SQLite v3 backups are moved here, relative to this plugin's data folder.
+  backup-directory: backups
+guild:
+  min-name-length: 3
+  max-name-length: 16
+  max-title-length: 16
+  max-tag-length: 4
+  base-members: 30
+  members-per-level: 5
+  max-level: 100
+  create-cost: 0
+  level-up-cost: 100000
+  # Original threshold: base * level * (1.0 + level * 0.02), truncated to long.
+  upgrade-experience-base: 500
+  experience-cost: 5000
+  experience-amount: 50
+experience:
+  # Experience is aggregated per guild for one second before its ID-scoped JDBC transaction.
+  player-kill: 10
+  monster-kill: 5
+  block-break: 1
+  block-place: 1
+features:
+  bank-enabled: true
+  chat-enabled: true
+  experience-enabled: true
+  level-enabled: true
+  motd-enabled: true
+  tag-enabled: true
+  nickname-enabled: true
+  notification-enabled: true
+  gui-enabled: true
+placeholder:
+  # %guild_name_color% uses the first valid legacy color code in the guild name;
+  # the v4 model has no separate persisted guild-name color field.
+  guild-name-prefix: ''
+  guild-name-suffix: ''
