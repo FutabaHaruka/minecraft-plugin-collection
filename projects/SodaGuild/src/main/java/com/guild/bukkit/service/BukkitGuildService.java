@@ -1,5 +1,6 @@
 package com.guild.bukkit.service;
 
+import com.guild.bukkit.placeholder.GuildDisplaySnapshots;
 import com.guild.core.Guild;
 import com.guild.core.GuildId;
 import com.guild.core.GuildMember;
@@ -23,14 +24,23 @@ import java.util.function.BooleanSupplier;
  * {@link GuildRepository}, so this class remains usable while a JDBC adapter evolves.
  */
 public final class BukkitGuildService implements AutoCloseable {
+    /** Receives committed cache changes on the primary thread; implementations must not throw. */
+    public interface Observer {
+        void onGuildCommitted(Guild guild);
+        void onGuildDeleted(long guildId);
+    }
+
     private final GuildRepository repository;
     private final BooleanSupplier primaryThread;
     private final GuildCapacity capacity;
     private final GuildValidationPolicy validationPolicy;
+    private final GuildDisplaySnapshots displaySnapshots;
     private final Map<GuildId, Guild> guilds = new HashMap<GuildId, Guild>();
     private final Map<String, GuildId> names = new HashMap<String, GuildId>();
     private final Map<UUID, GuildId> memberships = new HashMap<UUID, GuildId>();
     private final RequestRegistry pending = new RequestRegistry();
+    private Observer observer;
+    private Observer activityObserver;
     private boolean started;
 
     public BukkitGuildService(GuildRepository repository, BooleanSupplier primaryThread) {
@@ -43,6 +53,15 @@ public final class BukkitGuildService implements AutoCloseable {
 
     public BukkitGuildService(GuildRepository repository, BooleanSupplier primaryThread, GuildCapacity capacity,
                               GuildValidationPolicy validationPolicy) {
+        this(repository, primaryThread, capacity, validationPolicy, null);
+    }
+
+    /**
+     * @param displaySnapshots optional chat display cache published at every committed change; it
+     *                         is refreshed only on the primary thread and never affects the result
+     */
+    public BukkitGuildService(GuildRepository repository, BooleanSupplier primaryThread, GuildCapacity capacity,
+                              GuildValidationPolicy validationPolicy, GuildDisplaySnapshots displaySnapshots) {
         if (repository == null || primaryThread == null || capacity == null || validationPolicy == null) {
             throw new NullPointerException("repository, primaryThread, capacity and validationPolicy are required");
         }
@@ -50,6 +69,35 @@ public final class BukkitGuildService implements AutoCloseable {
         this.primaryThread = primaryThread;
         this.capacity = capacity;
         this.validationPolicy = validationPolicy;
+        this.displaySnapshots = displaySnapshots;
+    }
+
+    /**
+     * Installs the committed-cache observer. Call it before {@link #startWithLoaded(List)} so the
+     * startup preload is observed too. Observer failures never change a committed result.
+     */
+    public void setObserver(Observer observer) {
+        requirePrimaryThread();
+        this.observer = observer;
+    }
+
+    public void setActivityObserver(Observer observer) {
+        requirePrimaryThread();
+        this.activityObserver = observer;
+    }
+
+    public RequestRegistry.PendingEntry pendingInvitation(UUID playerId) {
+        requireReady();
+        return pending.invitation(playerId, System.currentTimeMillis());
+    }
+
+    public RequestRegistry.PendingEntry pendingRequest(UUID playerId) {
+        requireReady();
+        return pending.request(playerId, System.currentTimeMillis());
+    }
+
+    public GuildRole getPermissionMinimumRole(long guildId, GuildPermissionKey key) {
+        return requireGuild(guildId).getPermissionMinimumRole(key);
     }
 
     /**
@@ -71,6 +119,9 @@ public final class BukkitGuildService implements AutoCloseable {
             addLoaded(stored.copy());
         }
         started = true;
+        for (Guild stored : loadedGuilds) {
+            notifyCommitted(stored);
+        }
     }
 
     /**
@@ -86,6 +137,10 @@ public final class BukkitGuildService implements AutoCloseable {
         requireReady();
         Guild guild = guilds.get(new GuildId(guildId));
         return guild == null ? Optional.<GuildView>empty() : Optional.of(GuildView.from(guild));
+    }
+
+    public long getGuildRevision(long guildId) {
+        return requireGuild(guildId).getUpdatedAt();
     }
 
     public Optional<GuildView> findByName(String name) {
@@ -140,6 +195,7 @@ public final class BukkitGuildService implements AutoCloseable {
             throw new GuildServiceException("公会存储没有返回有效的公会 ID。");
         }
         addLoaded(guild.copy());
+        notifyCommitted(guild);
         return GuildView.from(guild);
     }
 
@@ -166,6 +222,16 @@ public final class BukkitGuildService implements AutoCloseable {
         try {
             validationPolicy.validateTag(tag);
             guild.setTag(tag);
+        } catch (IllegalArgumentException exception) {
+            throw new GuildServiceException(exception.getMessage(), exception);
+        }
+        save(guild);
+    }
+
+    public void setTagColor(long guildId, String color) {
+        Guild guild = requireGuild(guildId);
+        try {
+            guild.setTagColor(color);
         } catch (IllegalArgumentException exception) {
             throw new GuildServiceException(exception.getMessage(), exception);
         }
@@ -223,6 +289,14 @@ public final class BukkitGuildService implements AutoCloseable {
         requireReady();
         if (!pending.cancelRequest(requirePlayerId(playerId), System.currentTimeMillis())) {
             throw new GuildServiceException("你没有待取消的入会申请。");
+        }
+    }
+
+    public void rejectJoinRequest(long guildId, UUID playerId) {
+        requireReady();
+        requestedEntry(guildId, playerId);
+        if (!pending.cancelRequest(requirePlayerId(playerId), System.currentTimeMillis())) {
+            throw new GuildServiceException("找不到该玩家的入会申请或申请已过期。");
         }
     }
 
@@ -319,6 +393,7 @@ public final class BukkitGuildService implements AutoCloseable {
             memberships.remove(memberId);
         }
         pending.clearGuild(guild.getId().value());
+        notifyDeleted(guild.getId().value());
     }
 
     public void setTitle(long guildId, UUID playerId, MemberTitle title) {
@@ -468,6 +543,9 @@ public final class BukkitGuildService implements AutoCloseable {
         names.clear();
         memberships.clear();
         pending.clear();
+        if (displaySnapshots != null) {
+            displaySnapshots.clear();
+        }
     }
 
     /*
@@ -560,6 +638,7 @@ public final class BukkitGuildService implements AutoCloseable {
             }
         }
         addLoaded(stored.copy());
+        notifyCommitted(stored);
     }
 
     void publishReplacement(Guild replacement) {
@@ -593,6 +672,7 @@ public final class BukkitGuildService implements AutoCloseable {
         for (UUID playerId : detached.getMembers().keySet()) {
             memberships.put(playerId, detached.getId());
         }
+        notifyCommitted(detached);
     }
 
     void publishBankBalance(long guildId, long balance) {
@@ -608,6 +688,7 @@ public final class BukkitGuildService implements AutoCloseable {
             memberships.remove(memberId);
         }
         pending.clearGuild(guild.getId().value());
+        notifyDeleted(guild.getId().value());
     }
 
     void clearInvitation(UUID playerId) {
@@ -666,6 +747,46 @@ public final class BukkitGuildService implements AutoCloseable {
             repository.save(guild);
         } catch (Exception exception) {
             throw storageFailure(exception);
+        }
+        notifyCommitted(guild);
+    }
+
+    private void notifyCommitted(Guild guild) {
+        if (guild == null) {
+            return;
+        }
+        GuildDisplaySnapshots snapshots = displaySnapshots;
+        if (snapshots != null) {
+            try {
+                snapshots.publish(guild);
+            } catch (RuntimeException ignored) {
+                // A display cache failure must never invalidate the already committed guild state.
+            }
+        }
+        notifyObserver(observer, current -> current.onGuildCommitted(guild));
+        notifyObserver(activityObserver, current -> current.onGuildCommitted(guild));
+    }
+
+    private void notifyDeleted(long guildId) {
+        GuildDisplaySnapshots snapshots = displaySnapshots;
+        if (snapshots != null) {
+            try {
+                snapshots.remove(guildId);
+            } catch (RuntimeException ignored) {
+                // A display cache failure must never invalidate the already committed guild state.
+            }
+        }
+        notifyObserver(observer, current -> current.onGuildDeleted(guildId));
+        notifyObserver(activityObserver, current -> current.onGuildDeleted(guildId));
+    }
+
+    private void notifyObserver(Observer current, java.util.function.Consumer<Observer> action) {
+        if (current == null) return;
+        try {
+            action.accept(current);
+        } catch (RuntimeException failure) {
+            java.util.logging.Logger.getLogger(BukkitGuildService.class.getName()).warning(
+                    "公会缓存已提交，观察者更新失败: " + failure.getClass().getSimpleName());
         }
     }
 

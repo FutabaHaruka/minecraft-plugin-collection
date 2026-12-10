@@ -12,7 +12,8 @@ public enum GuildPermissionKey {
     MEMBER_MANAGE(GuildRole.DEPUTY),
     ADMIN(GuildRole.OWNER),
     INVITE(GuildRole.DEPUTY),
-    KICK(GuildRole.DEPUTY);
+    KICK(GuildRole.DEPUTY),
+    TAG_EDIT(GuildRole.OWNER);
 
     private final GuildRole defaultMinimumRole;
 

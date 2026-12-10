@@ -3,7 +3,7 @@
   <modelVersion>4.0.0</modelVersion>
   <groupId>com.guild</groupId>
   <artifactId>SodaGuild</artifactId>
-  <version>4.0.0-rc1</version>
+  <version>1.0.0</version>
   <name>SodaGuild</name>
   <description>Identity-safe guild plugin for Bukkit/Spigot 1.12.2</description>
   <properties>

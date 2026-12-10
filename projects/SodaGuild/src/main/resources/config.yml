@@ -1,8 +1,11 @@
 config-version: 4
 language: zh_cn
 storage:
-  type: sqlite # sqlite or mysql
+  type: sqlite # sqlite, mysql, mariadb or postgresql
   sqlite-file: guilds.db
+  # An external database must already hold a verified v4 schema. Enable this only for a genuine
+  # new installation: switching storage.type must never start the plugin on an empty database.
+  initialize-empty-database: false
   # MySQL requires the official Connector/J JAR on the server JVM application classpath.
   mysql:
     host: localhost
@@ -11,6 +14,33 @@ storage:
     username: root
     password: ''
     pool-size: 8
+  # MariaDB requires MariaDB Connector/J (2.7.x or 3.x) on the server JVM application classpath.
+  mariadb:
+    host: localhost
+    port: 3306
+    database: guild
+    username: root
+    password: ''
+    pool-size: 8
+  # PostgreSQL requires the PostgreSQL JDBC driver (42.x) on the server JVM application classpath.
+  postgresql:
+    host: localhost
+    port: 5432
+    database: guild
+    username: postgres
+    password: ''
+    pool-size: 8
+  # Optional isolated target for a snapshot restore. Same fields as the sections above; only
+  # remote backends are accepted here, and it may not point at the database in use above.
+  # restore-target:
+  #   type: postgresql # mysql, mariadb or postgresql
+  #   host: localhost
+  #   port: 5432
+  #   database: guild_restore
+  #   username: restore
+  #   password: ''
+  #   pool-size: 4
+  #   initialize-empty-database: true
 migration:
   auto-migrate: true
   # SQLite v3 backups are moved here, relative to this plugin's data folder.
@@ -50,3 +80,34 @@ placeholder:
   # the v4 model has no separate persisted guild-name color field.
   guild-name-prefix: ''
   guild-name-suffix: ''
+  # %guild_chat_prefix% renders the tag block when the guild has a tag and features.tag-enabled is
+  # true, otherwise the name block. {name} and {tag} are replaced once; an empty or color-only result
+  # yields an empty placeholder instead of an empty bracket pair. Set a format to '' to disable it.
+  chat-prefix-name-format: '&7[{name}&7] '
+  chat-prefix-tag-format: '&7[{tag}&7] '
+
+activity:
+  guild-online:
+    enabled: false
+    interval-minutes: 30
+    tiers-per-day: 4
+    timezone: Asia/Shanghai
+    rewards:
+      - type: GUILD_EXPERIENCE
+        gold-equivalent: 5000
+    # tiers:
+    #   '2':
+    #     rewards:
+    #       - type: GUILD_EXPERIENCE
+    #         amount: 50
+    #       - type: MONEY
+    #         amount: 500
+    #       - type: PLAYER_EXPERIENCE
+    #         amount: 25
+    #       - type: COMMAND
+    #         executor: CONSOLE
+    #         command: 'say %player% 完成公会在线档位 %tier%'
+    #       - type: COMMAND
+    #         executor: OP
+    #         op-account: '<受信且已具备 OP 的账户 UUID>'
+    #         command: 'say %player% 完成公会在线档位 %tier%'

@@ -16,7 +16,9 @@
 | `/sodaguild leave` / `/sodaguild kick <玩家>` | 退出或移除成员；会长须先转让或解散。 |
 | `/sodaguild promote <玩家>` / `/sodaguild demote <玩家>` / `/sodaguild transfer <玩家>` | 调整职位或转让会长。 |
 | `/sodaguild rename <新名称>` | 原子改名；不改变 `guild_id`、成员、权限、资产或历史关联。 |
-| `/sodaguild tag <标签>` / `/sodaguild motd <公告>` | 修改标签或公告。 |
+| `/sodaguild tag <标签>` | 修改公会标签，可在标签文字内使用 Minecraft 颜色代码。 |
+| `/sodaguild tagcolor <颜色或 clear>` | 设置独立标签颜色，例如 `/sodaguild tagcolor &a`。`clear` 恢复标签文字原有样式。 |
+| `/sodaguild motd <公告>` | 修改公会公告。 |
 | `/sodaguild title set <玩家> <称号>` | 设置成员自定义称号。 |
 | `/sodaguild title color <玩家> <颜色/格式>` | 设置称号颜色/格式代码。 |
 | `/sodaguild title clear [玩家]` | 清除自定义称号，恢复职位默认称号。 |
@@ -29,8 +31,16 @@
 | `/sodaguild mute <玩家>` / `/sodaguild unmute <玩家>` | 管理成员公会聊天禁言状态。 |
 | `/sodaguild settings invites\|notify` | 切换邀请接收和上线/下线通知。 |
 | `/sodaguild top` | 按日贡献排行。 |
-| `/sodaguild gui` / `/guildgui` | 打开主 GUI。 |
-| `/sodaguild admin status\|flush\|list\|info\|members\|player\|dbcheck\|repair` | 管理员诊断。`repair` 是安全只读报告，不会删改数据。 |
+| `/sodaguild` / `/sodaguild gui` / `/guildgui` | 打开玩家面板。无公会时可创建、查找、加入和处理邀请。 |
+| `/sodaguild activity` / `/guildgui activity` | 查看公会在线奖励的进度和发放记录。 |
+| `/sodaguild admin gui` | 打开服务器管理面板，按权限查看和操作全服公会。 |
+| `/sodaguild admin status\|flush\|list\|info\|members\|player\|dbcheck\|repair` | 管理员诊断。`repair` 提供只读报告。 |
+| `/sodaguild admin buff reload` | 由控制台或持有 `guild.admin` 的管理员重载等级 BUFF 配置。 |
+| `/sodaguild admin level <公会ID> <等级> <修订号> <原因>` | 修改等级。修订号见 `admin info <公会ID>`。 |
+| `/sodaguild admin experience <set\|add\|remove> <公会ID> <数量> <修订号> <原因>` | 设置、增加或减少公会经验。 |
+| `/sodaguild admin delete <公会ID> <再次输入公会ID> <修订号> <原因>` | 删除公会并保存删除快照。 |
+| `/sodaguild admin activity <玩家UUID> [日期]` | 查询玩家活动奖励的发放状态。日期格式为 `YYYY-MM-DD`。 |
+| `/sodaguild admin storage status\|export\|preview\|import` | 查看存储或管理 YAML 快照，具体用法见 [迁移说明](MIGRATION.md)。 |
 
 邀请及加入申请管理使用 `invite` 阈值，踢出成员使用 `kick` 阈值。新建公会和缺少相应配置的已有 v4 公会自动沿用 `member_manage`。迁移保留旧版已定义的独立阈值。现有 Bukkit 节点 `guild.member.manage` 和 `guild.admin` 的覆盖规则继续生效。
 

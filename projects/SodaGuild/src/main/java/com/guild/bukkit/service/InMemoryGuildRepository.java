@@ -142,7 +142,7 @@ public final class InMemoryGuildRepository implements GuildRepository {
     }
 
     private Guild copyWithId(Guild source, GuildId id) {
-        return new Guild(id, source.getName(), source.getOwnerId(), source.getTag(), source.getLevel(),
+        return new Guild(id, source.getName(), source.getOwnerId(), source.getTag(), source.getTagColor(), source.getLevel(),
                 source.getExperience(), source.getDailyExperience(), source.getMotd(), source.isPublicGuild(),
                 source.getBankBalance(), source.getCreatedAt(), source.getUpdatedAt(), source.getPermissions(),
                 source.getMemberList());

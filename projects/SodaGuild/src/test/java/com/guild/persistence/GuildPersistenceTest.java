@@ -24,7 +24,9 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.ZoneOffset;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -539,6 +541,132 @@ public class GuildPersistenceTest {
             assertFalse(reloaded.isJoinNotifications());
             assertEquals("贡献者", repository.findById(guildId).get().getMember(member).getNickname());
         } finally { opened.close(); }
+    }
+
+    @Test
+    public void tagColorRoundTripsThroughSqlAndClearingRestoresInlineTag() throws Exception {
+        Opened opened = open("tag-color.db");
+        try {
+            GuildRepository repository = new GuildRepository(opened.dataSource);
+            UUID owner = UUID.randomUUID();
+            UUID member = UUID.randomUUID();
+            Guild guild = new Guild(new GuildId(0L), new GuildName("ColorKeep"), owner);
+            guild.addMember(member);
+            guild.setTag("&cRed&lTag");
+            guild.setTagColor("&b");
+            guild.setMotd("&7motd");
+            guild.setLevel(3);
+            guild.deposit(120L);
+            GuildId id = repository.create(guild);
+
+            Guild stored = repository.findById(id).get();
+            assertEquals("&b", stored.getTagColor());
+            assertEquals("&bRedTag", stored.getTagDisplay());
+            assertEquals("&cRed&lTag", stored.getTag());
+
+            stored.setTagColor("&e");
+            repository.save(stored);
+            Guild recolored = repository.findById(id).get();
+            assertEquals("&e", recolored.getTagColor());
+            assertEquals("&eRedTag", recolored.getTagDisplay());
+            // Unrelated columns are preserved by the update statement.
+            assertEquals("&cRed&lTag", recolored.getTag());
+            assertEquals("&7motd", recolored.getMotd());
+            assertEquals(3, recolored.getLevel());
+            assertEquals(120L, recolored.getBankBalance());
+            assertTrue(recolored.hasMember(member));
+            assertEquals(120L, recolored.getBankBalance());
+
+            recolored.setTagColor("");
+            repository.save(recolored);
+            Guild cleared = repository.findById(id).get();
+            assertEquals("", cleared.getTagColor());
+            assertEquals("&cRed&lTag", cleared.getTagDisplay());
+            assertTrue(cleared.hasMember(member));
+            assertEquals(120L, cleared.getBankBalance());
+        } finally { opened.close(); }
+    }
+
+    @Test
+    public void legacyTagColorValuesAreReadWithoutSchemaChanges() throws Exception {
+        Opened opened = openWithoutSchema("legacy-tag-color.db");
+        try {
+            createLegacySchema(opened.dataSource);
+            UUID owner = UUID.randomUUID();
+            insertLegacyGuild(opened.dataSource, "LegacyColor", owner, "OWNER");
+            new MigrationService(opened.dataSource, opened.config, Clock.systemUTC()).migrate();
+
+            GuildRepository repository = new GuildRepository(opened.dataSource);
+            Guild migrated = repository.findByNormalizedName("legacycolor").get();
+            assertEquals("&a", migrated.getTagColor());
+            assertEquals("&aL", migrated.getTagDisplay());
+
+            // Historic representations that cannot be parsed keep the inline tag formatting.
+            executeSql(opened.dataSource, "UPDATE guilds SET tag_color='&k' WHERE guild_id=" + migrated.getId().value());
+            Guild unparsed = repository.findById(migrated.getId()).orElseThrow(AssertionError::new);
+            assertEquals("", unparsed.getTagColor());
+            assertEquals("L", unparsed.getTagDisplay());
+
+            executeSql(opened.dataSource, "UPDATE guilds SET tag_color='YELLOW' WHERE guild_id=" + migrated.getId().value());
+            Guild named = repository.findById(migrated.getId()).orElseThrow(AssertionError::new);
+            assertEquals("&e", named.getTagColor());
+        } finally { opened.close(); }
+    }
+
+    @Test
+    public void disbandCancelsPendingActivityRewardsAndKeepsSettledTiers() throws Exception {
+        Opened opened = open("disband-activity.db");
+        try {
+            try (Connection connection = opened.dataSource.getConnection()) {
+                ActivitySchema.create(connection, DatabaseDialect.SQLITE);
+            }
+            GuildRepository guilds = new GuildRepository(opened.dataSource);
+            UUID owner = UUID.randomUUID();
+            GuildId guild = guilds.create(new Guild(new GuildId(0L), new GuildName("Disband"), owner));
+            LocalDate day = LocalDate.of(2026, 12, 10);
+            GuildActivityRepository ledger = new GuildActivityRepository(opened.dataSource);
+            ActivitySettlementResult settlement = ledger.settle(ActivitySettlementRequest.builder(owner, day, 1, guild.value())
+                    .intervalMillis(60000L).accumulatedMillis(60000L).dailyTierLimit(4)
+                    .reward(new ActivityRewardSpec(ActivityRewardType.MONEY, 10L, "money", "approved-policy"))
+                    .build());
+            assertTrue(settlement.isApplied());
+
+            guilds.delete(guild);
+
+            assertFalse(guilds.findById(guild).isPresent());
+            assertEquals(1, ledger.findProgress(owner, day).get().getSettledTiers());
+            ActivityRewardItem item = ledger.listRewardItems(owner, day).get(0);
+            assertEquals(ActivityRewardState.FAILED, item.getState());
+            assertTrue(item.getDetail().startsWith(ActivityAdminDeleteContributor.CANCEL_MARKER));
+            assertFalse(ledger.claimRewardItem(item.getRecordId()));
+        } finally {
+            opened.close();
+        }
+    }
+
+    @Test
+    public void refusesToBootstrapWhenAdminTablesRemainWithoutGuilds() throws Exception {
+        Opened opened = openWithoutSchema("partial-admin.db");
+        try {
+            try (Connection connection = opened.dataSource.getConnection()) {
+                AdminSchema.createSchema(connection, DatabaseDialect.SQLITE);
+            }
+            MigrationService migration = new MigrationService(opened.dataSource, opened.config, Clock.systemUTC(),
+                    null, Collections.singletonList(AdminSchema.extension()));
+            try {
+                migration.migrate();
+                fail("An incomplete database must not be initialized as a new installation");
+            } catch (PersistenceException expected) {
+                assertTrue(expected.getMessage(), expected.getMessage().contains(AdminSchema.TABLE_AUDIT));
+                assertTrue(expected.getMessage(), expected.getMessage().contains("module 'admin'"));
+            }
+            try (Connection connection = opened.dataSource.getConnection()) {
+                assertFalse(JdbcSupport.tableExists(connection, "guilds"));
+                assertTrue(JdbcSupport.tableExists(connection, AdminSchema.TABLE_AUDIT));
+            }
+        } finally {
+            opened.close();
+        }
     }
 
     private Opened open(String filename) throws Exception {

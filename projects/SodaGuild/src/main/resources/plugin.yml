@@ -23,14 +23,33 @@ permissions:
       guild.admin: true
       guild.create: true
       guild.rename: true
+      guild.tag.edit: true
       guild.title.edit: true
       guild.title.color: true
       guild.member.manage: true
   guild.admin:
     default: op
+    children:
+      guild.admin.view: true
+      guild.admin.edit: true
+      guild.admin.delete: true
+      guild.admin.reconcile: true
+      guild.admin.storage: true
+  guild.admin.view:
+    default: false
+  guild.admin.edit:
+    default: false
+  guild.admin.delete:
+    default: false
+  guild.admin.reconcile:
+    default: false
+  guild.admin.storage:
+    default: false
   guild.create:
     default: true
   guild.rename:
+    default: false
+  guild.tag.edit:
     default: false
   guild.title.edit:
     default: false

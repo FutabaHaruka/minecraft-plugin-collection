@@ -1,5 +1,7 @@
 package com.guild.core;
 
+import java.util.Locale;
+
 /**
  * Strict codec for the legacy ampersand color syntax used by Minecraft text.
  * Input always uses '&' and output for Bukkit uses the section sign.
@@ -7,9 +9,40 @@ package com.guild.core;
 public final class LegacyColorCodec {
     public static final char LEGACY_MARKER = '&';
     public static final char SECTION_MARKER = '\u00a7';
-    private static final String CODES = "0123456789abcdefklmnor";
+    /** The 16 Minecraft color codes, in code order. */
+    public static final String COLORS = "0123456789abcdef";
+    private static final String CODES = COLORS + "klmnor";
+    private static final String[] BUKKIT_COLOR_NAMES = {
+            "BLACK", "DARK_BLUE", "DARK_GREEN", "DARK_AQUA", "DARK_RED", "DARK_PURPLE", "GOLD", "GRAY",
+            "DARK_GRAY", "BLUE", "GREEN", "AQUA", "RED", "LIGHT_PURPLE", "YELLOW", "WHITE"
+    };
 
     private LegacyColorCodec() {
+    }
+
+    public static boolean isSingleColor(String value) {
+        return value != null && value.length() == 2 && value.charAt(0) == LEGACY_MARKER
+                && COLORS.indexOf(Character.toLowerCase(value.charAt(1))) >= 0;
+    }
+
+    /** Returns a canonical color for a historic database value, or empty if it cannot be read. */
+    static String readStoredColor(String value) {
+        if (value == null || value.isEmpty()) {
+            return "";
+        }
+        String color = value.trim();
+        if (color.length() == 2 && color.charAt(0) == SECTION_MARKER) {
+            color = LEGACY_MARKER + color.substring(1);
+        }
+        if (isSingleColor(color)) {
+            return color.toLowerCase(Locale.ROOT);
+        }
+        for (int index = 0; index < BUKKIT_COLOR_NAMES.length; index++) {
+            if (BUKKIT_COLOR_NAMES[index].equalsIgnoreCase(color)) {
+                return "&" + COLORS.charAt(index);
+            }
+        }
+        return "";
     }
 
     /** Validates input and returns it with color code letters lower-cased. */

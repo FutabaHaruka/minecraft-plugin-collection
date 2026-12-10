@@ -50,7 +50,7 @@ public final class GuildBankRepository {
                     bank.setLong(2, next);
                     bank.setLong(3, now);
                     int affected = bank.executeUpdate();
-                    if (dialect == DatabaseDialect.SQLITE && affected != 1) {
+                    if (dialect.expectsSingleRowUpsertCount() && affected != 1) {
                         throw new SQLException("Balance upsert affected an unexpected number of rows");
                     }
                 } finally { bank.close(); }
@@ -84,16 +84,17 @@ public final class GuildBankRepository {
     }
 
     private long lockedBalance(Connection connection, DatabaseDialect dialect, long guildId) throws SQLException {
-        if (dialect == DatabaseDialect.MYSQL) {
+        if (dialect.locksParentRowBeforeBalanceUpsert()) {
             // Lock the existing parent row so first writes are serialized even when the balance row is absent.
-            try (PreparedStatement parent = connection.prepareStatement("SELECT guild_id FROM guilds WHERE guild_id=? FOR UPDATE")) {
+            try (PreparedStatement parent = connection.prepareStatement(
+                    "SELECT guild_id FROM guilds WHERE guild_id=?" + dialect.selectForUpdateSuffix())) {
                 parent.setLong(1, guildId);
                 try (ResultSet rows = parent.executeQuery()) {
                     if (!rows.next()) { throw new SQLException("Guild does not exist: " + guildId); }
                 }
             }
         }
-        String lock = dialect == DatabaseDialect.MYSQL ? " FOR UPDATE" : "";
+        String lock = dialect.selectForUpdateSuffix();
         PreparedStatement statement = connection.prepareStatement("SELECT balance FROM guild_banks WHERE guild_id=?" + lock);
         try {
             statement.setLong(1, guildId);

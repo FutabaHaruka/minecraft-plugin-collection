@@ -163,6 +163,13 @@ public final class AsyncGuildOperations implements AutoCloseable {
         });
     }
 
+    /** Sets or clears (empty) the independent tag color; persisted through the same copy/save path. */
+    public CompletableFuture<Void> setTagColor(final long guildId, final String color) {
+        return saveChanged(guildId, new GuildChange() {
+            @Override public void apply(Guild guild) { guild.setTagColor(color); }
+        });
+    }
+
     public CompletableFuture<Void> setMotd(final long guildId, final String motd) {
         return saveChanged(guildId, new GuildChange() {
             @Override public void apply(Guild guild) { guild.setMotd(motd); }
@@ -288,6 +295,20 @@ public final class AsyncGuildOperations implements AutoCloseable {
         });
     }
 
+    public CompletableFuture<Void> setPublic(long guildId, boolean value) {
+        return saveChanged(guildId, guild -> guild.setPublic(value));
+    }
+
+    public CompletableFuture<PlayerSettings> loadPlayerSettings(UUID playerId) {
+        ensureSettingsAvailable();
+        return submit(() -> playerSettings.getOrLoadOnDatabaseThread(playerId), result -> result, noopRelease());
+    }
+
+    public PlayerSettings cachedPlayerSettings(UUID playerId) {
+        requirePrimaryThread();
+        return playerSettings == null ? new PlayerSettings(playerId, true, true) : playerSettings.getCachedOrDefault(playerId);
+    }
+
     /** Toggles a player preference through the serial database writer and refreshes the in-memory cache. */
     public CompletableFuture<PlayerSettings> togglePlayerSetting(final UUID playerId, final PlayerSettingsService.Preference preference) {
         ensureSettingsAvailable();
@@ -323,6 +344,63 @@ public final class AsyncGuildOperations implements AutoCloseable {
         }, new MainWork<List<UUID>, List<UUID>>() {
             @Override public List<UUID> publish(List<UUID> result) { return result; }
         }, noopRelease());
+    }
+
+    /** Queues storage-only work; completion can run on the writer and must not call Bukkit. */
+    public <T> CompletableFuture<T> storageTask(Callable<T> work) {
+        requirePrimaryThread();
+        CompletableFuture<T> result = new CompletableFuture<T>();
+        if (closed) {
+            result.completeExceptionally(new GuildServiceException("公会服务正在关闭。"));
+            return result;
+        }
+        try {
+            writer.execute(() -> {
+                try {
+                    result.complete(work.call());
+                } catch (Exception failure) {
+                    result.completeExceptionally(failure);
+                }
+            });
+        } catch (RuntimeException failure) {
+            result.completeExceptionally(failure);
+        }
+        return result;
+    }
+
+    /** Lets automatic settlements defer while another write is publishing the same guild. */
+    public boolean hasPendingGuildWrite(long guildId) {
+        requirePrimaryThread();
+        return pendingGuildIds.contains(Long.valueOf(guildId));
+    }
+
+    /** Performs a storage change with the same reservation and cache publication as built-in writes. */
+    public CompletableFuture<Guild> managedStorageChange(long guildId, Callable<Guild> work, boolean deleted) {
+        return managedStorageChange(guildId, work, deleted, Function.identity());
+    }
+
+    public <T> CompletableFuture<T> managedStorageChange(long guildId, Callable<T> work, boolean deleted,
+                                                         Function<T, Guild> snapshot) {
+        service.snapshotGuild(guildId);
+        reserveGuild(guildId);
+        return submit(work, result -> {
+            if (deleted) {
+                service.publishDeleted(guildId);
+            } else {
+                Guild stored = snapshot.apply(result);
+                if (stored != null) service.publishReplacement(stored);
+            }
+            return result;
+        }, releaseGuild(guildId), null, guildId);
+    }
+
+    public CompletableFuture<Void> flushStorage() {
+        ensureOpen();
+        flushPendingExperience();
+        return submit(() -> {
+            repository.flush();
+            return null;
+        }, ignored -> null, noopRelease());
     }
 
     /** Runs a reporting-only database integrity check on the serial database writer. */

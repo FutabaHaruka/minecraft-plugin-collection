@@ -54,6 +54,27 @@ final class GuildBuffConfiguration {
     boolean isEnabled() { return enabled; }
     Definition forLevel(int level) { return definitions.get(Integer.valueOf(level)); }
 
+    java.util.Set<String> potionNames() {
+        java.util.Set<String> names = new java.util.LinkedHashSet<String>();
+        for (Definition definition : definitions.values()) {
+            if (definition.mode == Mode.POTION || definition.mode == Mode.BOTH) {
+                names.addAll(definition.effects.keySet());
+            }
+        }
+        return names;
+    }
+
+    /** Longest configured grant interval, or 0 when no level is configured. */
+    long maxGrantIntervalMillis() {
+        long longest = 0L;
+        for (Definition definition : definitions.values()) {
+            if (definition.getGrantIntervalMillis() > longest) {
+                longest = definition.getGrantIntervalMillis();
+            }
+        }
+        return longest;
+    }
+
     static GuildBuffConfiguration disabled() {
         return new GuildBuffConfiguration(false, Collections.<Integer, Definition>emptyMap());
     }

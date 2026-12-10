@@ -147,8 +147,8 @@ def check_assets(repo, release, jar, scratch):
 
 
 def create_draft(repo, tag, commit, project, hash_name):
-    notes = render_notes(project, commit, hash_name)
     version = tag.removeprefix(f"{project}-v")
+    notes = render_notes(project, version, commit, hash_name)
     release = api(f"repos/{repo}/releases", "-X", "POST", "-f", f"tag_name={tag}",
                   "-f", f"target_commitish={commit}", "-f", f"name={project} {version}", "-f", f"body={notes}",
                   "-F", "draft=true", "-F", "prerelease=true", "-f", "make_latest=false")

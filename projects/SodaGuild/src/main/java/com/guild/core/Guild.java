@@ -22,6 +22,7 @@ public final class Guild {
     private GuildName displayName;
     private UUID ownerId;
     private String tag;
+    private String tagColor;
     private int level;
     private long experience;
     private long dailyExperience;
@@ -38,7 +39,7 @@ public final class Guild {
     }
 
     private Guild(GuildId guildId, GuildName displayName, UUID ownerId, long initialTimestamp) {
-        this(guildId, displayName, ownerId, "", MIN_LEVEL, 0L, 0L, "", false, 0L,
+        this(guildId, displayName, ownerId, "", "", MIN_LEVEL, 0L, 0L, "", false, 0L,
                 initialTimestamp, initialTimestamp, GuildPermissionSet.defaults(), singletonOwner(ownerId));
     }
 
@@ -57,7 +58,7 @@ public final class Guild {
     private Guild(GuildId guildId, GuildName displayName, UUID ownerId, String tag, int level,
                   long experience, String motd, boolean publicGuild, long bankBalance,
                   GuildPermissionSet permissions, Collection<GuildMember> members, long initialTimestamp) {
-        this(guildId, displayName, ownerId, tag, level, experience, 0L, motd, publicGuild, bankBalance,
+        this(guildId, displayName, ownerId, tag, "", level, experience, 0L, motd, publicGuild, bankBalance,
                 initialTimestamp, initialTimestamp, permissions, members);
     }
 
@@ -66,6 +67,15 @@ public final class Guild {
      * All timestamps are epoch milliseconds and are retained exactly by {@link #copy()}.
      */
     public Guild(GuildId guildId, GuildName displayName, UUID ownerId, String tag, int level,
+                 long experience, long dailyExperience, String motd, boolean publicGuild, long bankBalance,
+                 long createdAt, long updatedAt, GuildPermissionSet permissions,
+                 Collection<GuildMember> members) {
+        this(guildId, displayName, ownerId, tag, "", level, experience, dailyExperience, motd, publicGuild,
+                bankBalance, createdAt, updatedAt, permissions, members);
+    }
+
+    /** Persistence constructor that also restores the stored tag color. */
+    public Guild(GuildId guildId, GuildName displayName, UUID ownerId, String tag, String tagColor, int level,
                  long experience, long dailyExperience, String motd, boolean publicGuild, long bankBalance,
                  long createdAt, long updatedAt, GuildPermissionSet permissions,
                  Collection<GuildMember> members) {
@@ -95,6 +105,7 @@ public final class Guild {
         this.displayName = displayName;
         this.ownerId = ownerId;
         this.tag = normalizeLegacyText(tag, "tag", MAX_TAG_VISIBLE_LENGTH, true);
+        this.tagColor = LegacyColorCodec.readStoredColor(tagColor);
         this.level = level;
         this.experience = experience;
         this.dailyExperience = dailyExperience;
@@ -157,6 +168,19 @@ public final class Guild {
 
     public String getTag() {
         return tag;
+    }
+
+    /** Independent tag color in ampersand form, or empty when the tag keeps its inline formatting. */
+    public String getTagColor() {
+        return tagColor;
+    }
+
+    /** Effective tag text for display; an explicit color overrides inline formatting. */
+    public String getTagDisplay() {
+        if (tagColor.isEmpty()) {
+            return tag;
+        }
+        return tagColor + LegacyColorCodec.strip(tag);
     }
 
     public int getLevel() {
@@ -241,6 +265,20 @@ public final class Guild {
 
     public void setTag(String value) {
         this.tag = normalizeLegacyText(value, "tag", MAX_TAG_VISIBLE_LENGTH, true);
+        touch();
+    }
+
+    /** Sets the independent tag color; null or empty clears it and restores inline tag formatting. */
+    public void setTagColor(String value) {
+        if (value == null || value.trim().isEmpty()) {
+            this.tagColor = "";
+        } else {
+            String normalized = value.trim().toLowerCase(java.util.Locale.ROOT);
+            if (!LegacyColorCodec.isSingleColor(normalized)) {
+                throw new IllegalArgumentException("标签颜色必须是 &0 到 &f 之间的单个颜色代码");
+            }
+            this.tagColor = normalized;
+        }
         touch();
     }
 
@@ -476,7 +514,7 @@ public final class Guild {
 
     /** Deep copy suitable for persistence boundaries and safe read snapshots. */
     public Guild copy() {
-        return new Guild(guildId, displayName, ownerId, tag, level, experience, dailyExperience, motd,
+        return new Guild(guildId, displayName, ownerId, tag, tagColor, level, experience, dailyExperience, motd,
                 publicGuild, bankBalance, createdAt, updatedAt, permissions, memberCopies());
     }
 

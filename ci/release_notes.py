@@ -64,12 +64,33 @@ RELEASE_NOTES = {
 }
 
 
+SODA_GUILD_1_0_0_NOTES = (
+    "SodaGuild 1.0.0 提供公会玩家面板和服务器管理面板。玩家使用 `/guildgui`，"
+    "管理员使用 `/sodaguild admin gui` 查看全服公会并进行带审计的管理操作。",
+    "在 `activity.guild-online` 启用在线奖励后，玩家从加入公会开始累计在线时间。"
+    "默认每 30 分钟结算一档，每日最多 4 档，每档发放等值 5,000 金币的公会经验。"
+    "各档可配置公会经验、金币、原版经验和命令奖励。",
+    "适用目标为 Minecraft 1.12.2 和 Java 8。默认使用内置 SQLite，支持配置 MySQL、MariaDB 或 PostgreSQL。"
+    "远程库需在服务端 JVM 应用类路径安装对应 JDBC 驱动。管理面板和控制台可生成 YAML 快照，预检后导入独立恢复库。",
+    "替换旧插件前请停服并备份配置及数据。自动迁移支持旧版 SQLite 数据，存储结构版本仍为 v4。"
+    "安装、驱动和切换存储的步骤见仓库中 SodaGuild 的配置与迁移文档。",
+)
+
+
 def source_verification(commit, hash_name):
     return f"Source commit: `{commit}`. Use `{hash_name}` to verify the JAR."
 
 
-def render_notes(project, commit, hash_name):
-    if project == SODA_GUILD:
+def render_notes(project, version, commit, hash_name):
+    notes = RELEASE_NOTES[project]
+    if project == SODA_GUILD and version == "1.0.0":
+        notes = SODA_GUILD_1_0_0_NOTES
+        verification = (
+            "GitHub Actions 校验构建、自动化测试、JAR 元数据及 Java 字节码。"
+            "MySQL、MariaDB 和 PostgreSQL 的基础持久层已通过真实隔离库检查。"
+            "CatServer 实服上的启动、图形操作和经济桥接仍待验收。"
+        )
+    elif project == SODA_GUILD:
         verification = (
             "GitHub Actions 已通过 Maven 构建与自动化测试，校验了 JAR 元数据、Java 字节码和打包内容。"
             "真实服务端上的启动与重启、迁移、GUI、Vault、PlaceholderAPI 和 MySQL 验收仍待完成。"
@@ -80,7 +101,7 @@ def render_notes(project, commit, hash_name):
             "Server startup and gameplay validation are pending."
         )
     return "\n\n".join((
-        *RELEASE_NOTES[project],
+        *notes,
         verification,
         source_verification(commit, hash_name),
     )) + "\n"
@@ -93,8 +114,8 @@ def main():
     args = parser.parse_args()
     if not re.fullmatch(r"[0-9a-f]{40}", args.commit):
         parser.error("commit must be a full lowercase Git SHA")
-    _, jar = declaration(args.project)
-    sys.stdout.buffer.write(render_notes(args.project, args.commit, jar + ".sha256").encode("utf-8"))
+    version, jar = declaration(args.project)
+    sys.stdout.buffer.write(render_notes(args.project, version, args.commit, jar + ".sha256").encode("utf-8"))
 
 
 if __name__ == "__main__":
