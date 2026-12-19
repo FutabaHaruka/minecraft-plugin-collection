@@ -35,7 +35,8 @@
 | `/sodaguild activity` / `/guildgui activity` | 查看公会在线奖励的进度和发放记录。 |
 | `/sodaguild admin gui` | 打开服务器管理面板，按权限查看和操作全服公会。 |
 | `/sodaguild admin status\|flush\|list\|info\|members\|player\|dbcheck\|repair` | 管理员诊断。`repair` 提供只读报告。 |
-| `/sodaguild admin buff reload` | 由控制台或持有 `guild.admin` 的管理员重载等级 BUFF 配置。 |
+| `/sodaguild admin buff status` | 控制台或持有 `guild.admin` 的管理员查询普通 BUFF、Pixelmon 分项状态、命中次数与异常。 |
+| `/sodaguild admin buff reload` | 重载 BUFF 配置并显示实际运行状态。需要 `guild.admin`。 |
 | `/sodaguild admin level <公会ID> <等级> <修订号> <原因>` | 修改等级。修订号见 `admin info <公会ID>`。 |
 | `/sodaguild admin experience <set\|add\|remove> <公会ID> <数量> <修订号> <原因>` | 设置、增加或减少公会经验。 |
 | `/sodaguild admin delete <公会ID> <再次输入公会ID> <修订号> <原因>` | 删除公会并保存删除快照。 |

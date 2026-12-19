@@ -48,6 +48,7 @@ public final class GuildGuiInput {
         ADMIN_TAG("管理标签"),
         ADMIN_TAG_COLOR("管理标签颜色"),
         ADMIN_MOTD("管理公告"),
+        ADMIN_IMPORT_CONFIRM("快照文件名"),
         ADMIN_DELETE_CONFIRM("删除确认公会 ID"),
         ADMIN_REASON("操作原因");
 

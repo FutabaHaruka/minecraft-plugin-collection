@@ -22,8 +22,8 @@ import com.guild.persistence.snapshot.SnapshotStorageStatus;
 
 import java.text.Normalizer;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
@@ -59,9 +59,9 @@ public final class GuildAdminOperations implements GuildAdminGateway {
     private static final int MAX_REASON_CHARS = AdminAuditEntry.MAX_TEXT;
     private static final int RECONCILIATION_PAGE_SIZE = 20;
     private static final int RECONCILIATION_MAX_PAGE_SIZE = 50;
-    private static final int RECONCILIATION_SCAN_PER_STATE = 1000;
-    private static final ActivityRewardState[] RECONCILIATION_STATES = { ActivityRewardState.PENDING,
-            ActivityRewardState.IN_PROGRESS, ActivityRewardState.FAILED, ActivityRewardState.UNCERTAIN };
+    private static final List<ActivityRewardState> RECONCILIATION_STATES = Collections.unmodifiableList(
+            Arrays.asList(ActivityRewardState.PENDING, ActivityRewardState.IN_PROGRESS,
+                    ActivityRewardState.FAILED, ActivityRewardState.UNCERTAIN));
 
     private final BukkitGuildService service;
     private final AsyncGuildOperations operations;
@@ -177,7 +177,12 @@ public final class GuildAdminOperations implements GuildAdminGateway {
 
     /**
      * One page of reward items an operator has to look at: unclaimed, failed, in flight and
-     * ambiguous ones. Terminal successes are excluded, and nothing here changes a state.
+     * ambiguous ones (PENDING, IN_PROGRESS, FAILED, UNCERTAIN). Terminal successes are excluded,
+     * and nothing here changes a state.
+     *
+     * <p>The total is an exact database {@code COUNT} over those four states and the page is read
+     * directly with one bounded {@code LIMIT OFFSET} ordered by {@code updated_at DESC, item_id DESC}.
+     * The repository clamps the offset to the counted total, so a large page number cannot overflow.</p>
      */
     @Override
     public CompletableFuture<ReconciliationPage> reconciliation(final int page, final int pageSize) {
@@ -190,23 +195,11 @@ public final class GuildAdminOperations implements GuildAdminGateway {
         final int index = Math.max(0, page);
         return operations.storageTask(new Callable<ReconciliationPage>() {
             @Override public ReconciliationPage call() {
-                List<ActivityRewardItem> items = new ArrayList<ActivityRewardItem>();
-                for (ActivityRewardState state : RECONCILIATION_STATES) {
-                    items.addAll(repository.listRewardItemsByState(state, RECONCILIATION_SCAN_PER_STATE));
-                }
-                Collections.sort(items, new Comparator<ActivityRewardItem>() {
-                    @Override public int compare(ActivityRewardItem left, ActivityRewardItem right) {
-                        if (left.getUpdatedAt() != right.getUpdatedAt()) {
-                            return left.getUpdatedAt() > right.getUpdatedAt() ? -1 : 1;
-                        }
-                        return left.getItemId() > right.getItemId() ? -1 : left.getItemId() < right.getItemId() ? 1 : 0;
-                    }
-                });
-                int total = items.size();
-                int from = Math.min(index * size, total);
-                int to = Math.min(from + size, total);
-                List<ReconciliationEntry> entries = new ArrayList<ReconciliationEntry>(to - from);
-                for (ActivityRewardItem item : items.subList(from, to)) {
+                GuildActivityRepository.Page<ActivityRewardItem> result = repository.listRewardItemsByStates(
+                        RECONCILIATION_STATES, (long) index * (long) size, size);
+                List<ActivityRewardItem> items = result.getItems();
+                List<ReconciliationEntry> entries = new ArrayList<ReconciliationEntry>(items.size());
+                for (ActivityRewardItem item : items) {
                     entries.add(new ReconciliationEntry(
                             item.getPlayerId() == null ? "" : item.getPlayerId().toString(),
                             item.getGuildId(),
@@ -218,7 +211,8 @@ public final class GuildAdminOperations implements GuildAdminGateway {
                             item.getAttempts(),
                             item.getDetail()));
                 }
-                return new ReconciliationPage(entries, total, index, size);
+                return new ReconciliationPage(entries, (int) Math.min(Integer.MAX_VALUE, result.getTotal()),
+                        index, size);
             }
         });
     }

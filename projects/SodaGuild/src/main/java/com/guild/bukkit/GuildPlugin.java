@@ -207,7 +207,9 @@ public final class GuildPlugin extends JavaPlugin {
 
     /**
      * Builds the optional Pixelmon integration and its buff.yml bridge. A runtime whose Pixelmon
-     * layout does not match fails here once and leaves the rest of the plugin untouched.
+     * layout does not match fails here once and leaves the rest of the plugin untouched; the
+     * failure is still reported through the listener's diagnostics, so admin status output shows
+     * why Pixelmon features stay off instead of a silent "no listener".
      */
     private GuildBuffService.SnapshotListener createPixelmonBuffs() {
         final GuildBuffService buffService = buffs;
@@ -217,12 +219,24 @@ public final class GuildPlugin extends JavaPlugin {
         } catch (RuntimeException | LinkageError failure) {
             getLogger().warning("Pixelmon 加成已停用：" + failure.getClass().getSimpleName()
                     + (failure.getMessage() == null ? "" : "：" + failure.getMessage()));
-            return null;
+            // Only the exception type reaches the status output; the full message stays in the log.
+            final String reason = failure.getClass().getSimpleName();
+            return new GuildBuffService.SnapshotListener() {
+                @Override public void onBuffSnapshotApplied(GuildBuffService.Snapshot snapshot) {
+                    // No bridge was built, so there is nothing to reload.
+                }
+                @Override public String diagnostics() {
+                    return "state=unavailable; reason=" + reason;
+                }
+            };
         }
         pixelmonBuffs = pixelmon;
         return new GuildBuffService.SnapshotListener() {
             @Override public void onBuffSnapshotApplied(GuildBuffService.Snapshot snapshot) {
                 pixelmon.reload(snapshot.getPixelmon());
+            }
+            @Override public String diagnostics() {
+                return pixelmon.diagnostics();
             }
         };
     }

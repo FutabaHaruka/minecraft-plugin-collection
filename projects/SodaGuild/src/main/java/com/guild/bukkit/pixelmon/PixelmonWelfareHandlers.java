@@ -26,6 +26,7 @@ final class PixelmonWelfareHandlers {
     /** Bounded so a long uptime cannot leak one entry per Pokemon or per egg. */
     private static final int MAX_TRACKED_POKEMON = 512;
     private static final int MAX_TRACKED_EGGS = 256;
+    private static final int MAX_TRACKED_EGG_PLAYERS = 512;
 
     private PixelmonWelfareHandlers() {
     }
@@ -116,12 +117,25 @@ final class PixelmonWelfareHandlers {
         }
         Method setCycles = eggClass.getMethod("setEggCycles", Integer.class);
         Method eggId = uuidAccessor(eggClass);
+        // One entry per egg already processed: guards against a re-posted CollectEgg for
+        // the same egg, and is bounded so long uptime cannot leak eggs.
         final Map<UUID, Boolean> claimed = new LinkedHashMap<UUID, Boolean>(16, 0.75f, true) {
             private static final long serialVersionUID = 1L;
 
             @Override
             protected boolean removeEldestEntry(Map.Entry<UUID, Boolean> eldest) {
                 return size() > MAX_TRACKED_EGGS;
+            }
+        };
+        // Fractional remainder per player in percent units (0..99), so a small configured
+        // percent still reaches its long run value instead of truncating to zero on every
+        // egg. Entries are evicted oldest-first, keeping the bookkeeping bounded.
+        final Map<UUID, Long> eggCarries = new LinkedHashMap<UUID, Long>(16, 0.75f, true) {
+            private static final long serialVersionUID = 1L;
+
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<UUID, Long> eldest) {
+                return size() > MAX_TRACKED_EGG_PLAYERS;
             }
         };
         return new Hook() {
@@ -134,19 +148,40 @@ final class PixelmonWelfareHandlers {
                 Object id = eggId.invoke(egg);
                 if (!(id instanceof UUID)) return false;
                 UUID tracked = (UUID) id;
+                // A re-posted CollectEgg for the same egg never gets a second roll.
                 if (claimed.containsKey(tracked)) return false;
                 Object owner = ownerField.get(event);
                 if (!(owner instanceof UUID)) return false;
-                int percent = rules.percentFor(PixelmonBuffSettings.Feature.EGG_HATCHING, (UUID) owner);
+                UUID playerId = (UUID) owner;
+                int percent = rules.percentFor(PixelmonBuffSettings.Feature.EGG_HATCHING, playerId);
                 int nativeCycles = ((Integer) getCycles.invoke(egg)).intValue();
-                int target = PixelmonWelfareRules.eggCyclesAfterBonus(nativeCycles, percent);
-                if (target == nativeCycles) return false;
-                // Only ever a positive value: a negative one would hatch the egg on the spot.
-                setCycles.invoke(egg, Integer.valueOf(target));
+                Long held = eggCarries.get(playerId);
+                long carry = held == null ? 0L : held.longValue();
+                PixelmonWelfareRules.EggBonus bonus = PixelmonWelfareRules.eggCyclesWithCarry(nativeCycles, percent, carry);
+                int target = bonus.cycles();
+                if (bonus.hasBonus() && target != nativeCycles) {
+                    // A rejected setter (instant hatch, missing member) must never consume
+                    // the carry nor mark the egg as handled: commit only once it changed.
+                    setCycles.invoke(egg, Integer.valueOf(target));
+                    putCarry(eggCarries, playerId, bonus.carry());
+                    claimed.put(tracked, Boolean.TRUE);
+                    return true;
+                }
+                // Below the whole-cycle threshold or an egg that cannot be shortened: the
+                // egg is left untouched, only its bounded remainder carries on.
+                putCarry(eggCarries, playerId, bonus.carry());
                 claimed.put(tracked, Boolean.TRUE);
-                return true;
+                return false;
             }
         };
+    }
+
+    private static void putCarry(Map<UUID, Long> carries, UUID playerId, long carry) {
+        if (carry == 0L) {
+            carries.remove(playerId);
+        } else {
+            carries.put(playerId, Long.valueOf(carry));
+        }
     }
 
     // ---------------------------------------------------------------- native access

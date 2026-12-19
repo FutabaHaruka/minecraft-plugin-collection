@@ -135,6 +135,47 @@ public class PixelmonBuffsTest {
         assertEquals(0, registrations.size());
     }
 
+    @Test
+    public void diagnosticsNamesEveryFeatureWithItsHitCount() {
+        List<Object[]> registrations = new ArrayList<Object[]>();
+        PixelmonBuffs buffs = new PixelmonBuffs(plugin(registrations), level(30), primaryThread(true));
+        buffs.reload(activeSettings());
+        String report = buffs.diagnostics();
+        assertTrue(report, report.startsWith("state="));
+        assertTrue(report, report.contains("status="));
+        for (PixelmonFeature feature : PixelmonFeature.values()) {
+            assertTrue("missing " + feature.setting().key() + " in " + report,
+                    report.contains(feature.setting().key() + "=off(0)"));
+        }
+        assertTrue(report, report.contains("errors="));
+        buffs.close();
+    }
+
+    @Test
+    public void diagnosticsReportsInactiveStateAndZeroHitsWhenNothingIsLoaded() {
+        PixelmonBuffs buffs = new PixelmonBuffs(plugin(new ArrayList<Object[]>()), level(30), primaryThread(true));
+        String before = buffs.diagnostics();
+        assertTrue(before, before.contains("state=inactive"));
+        assertTrue(before, before.contains("battle-experience=off(0)"));
+        buffs.reload(PixelmonBuffSettings.disabled());
+        String after = buffs.diagnostics();
+        assertTrue(after, after.contains("state=inactive"));
+        assertTrue(after, after.contains("status=disabled by configuration"));
+        buffs.close();
+        String closed = buffs.diagnostics();
+        assertTrue(closed, closed.contains("status=closed"));
+        assertTrue("close must clear an old error", !closed.contains("lastError="));
+    }
+
+    @Test
+    public void diagnosticsIsSafeToCallBeforeAnyReload() {
+        PixelmonBuffs buffs = new PixelmonBuffs(plugin(new ArrayList<Object[]>()), level(30), primaryThread(true));
+        String report = buffs.diagnostics();
+        assertTrue(report, report.contains("state=inactive"));
+        assertTrue(report, report.contains("status=not started"));
+        buffs.close();
+    }
+
     private static ToIntFunction<UUID> level(final int level) {
         return new ToIntFunction<UUID>() {
             @Override

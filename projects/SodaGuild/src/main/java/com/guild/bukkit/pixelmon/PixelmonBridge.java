@@ -166,6 +166,23 @@ final class PixelmonBridge {
                 ? "none" : current.getSkipped().values().toString();
     }
 
+    /** Live counter view of the registered listener, or null when none is held. */
+    PixelmonForgeListener getListener() {
+        return listener;
+    }
+
+    /** True when the adapter reports the feature resolved and able to change events. */
+    boolean isFeatureActive(PixelmonFeature feature) {
+        PixelmonNativeAdapter current = adapter;
+        return current != null && current.isActive(feature);
+    }
+
+    /** Short state of the move skill late observer, or "none" when no adapter is held. */
+    String getMoveSkillDiagnostics() {
+        PixelmonNativeAdapter current = adapter;
+        return current == null ? "none" : current.getMoveSkillDiagnostics();
+    }
+
     void close() {
         PixelmonForgeListener current = listener;
         listener = null;

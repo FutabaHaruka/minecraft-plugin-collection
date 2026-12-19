@@ -46,6 +46,13 @@ public final class PixelmonWelfareRules {
     /** An egg always keeps at least one cycle so it can still hatch through normal play. */
     public static final int MIN_EGG_CYCLES = 1;
 
+    /**
+     * Upper bound of the egg cycle fractional carry: the carry is the exact remainder in
+     * percent units, so it is always in {@code 0..99} and the accumulator cannot grow
+     * without limit.
+     */
+    public static final long MAX_EGG_CARRY = PERCENT_BASE - 1;
+
     private PixelmonWelfareRules() {
     }
 
@@ -154,20 +161,104 @@ public final class PixelmonWelfareRules {
     }
 
     /**
-     * Egg cycles after the bonus.
+     * Result of one egg hatching event: the egg cycles after the bonus plus the carry to
+     * keep for the next egg of the same player.
+     */
+    public static final class EggBonus {
+
+        private final int naturalCycles;
+        private final int cycles;
+        private final long carry;
+
+        EggBonus(int naturalCycles, int cycles, long carry) {
+            this.naturalCycles = naturalCycles;
+            this.cycles = cycles;
+            this.carry = carry;
+        }
+
+        /** Egg cycles the egg would have had without the bonus. */
+        public int nativeCycles() {
+            return naturalCycles;
+        }
+
+        /** Egg cycles the egg should have after the bonus, never below {@link #MIN_EGG_CYCLES}. */
+        public int cycles() {
+            return cycles;
+        }
+
+        /** Fractional carry handed to the next egg of the same player, in percent units. */
+        public long carry() {
+            return carry;
+        }
+
+        /** True when this egg is actually shortened. */
+        public boolean hasBonus() {
+            return cycles < naturalCycles;
+        }
+    }
+
+    /**
+     * Egg cycles after the bonus, with the fractional remainder carried to the next egg of
+     * the same player.
+     *
+     * <p>A plain percentage truncates: with {@code percent = 5} an egg of five cycles
+     * loses 0.25 of a cycle, which truncates to nothing every single time. The remainder is
+     * therefore carried in percent units as {@code numerator % 100} in {@code 0..99}: with
+     * five cycles at five percent the carry after each egg is 25, 50, 75, then 0 with one
+     * cycle lost on every fourth egg, so twenty eggs lose exactly five cycles. Long run
+     * this is the same value as a real five percent reduction, without ever rounding a
+     * partial cycle up. The carry is bounded by {@link #MAX_EGG_CARRY}, and an egg is never
+     * shortened below {@link #MIN_EGG_CYCLES}: an egg with one cycle left, or with no cycle
+     * data at all, is left untouched. {@code Pokemon.setEggCycles} treats a negative cycle
+     * count as "hatch now", which is exactly what this method must never trigger.</p>
+     *
+     * @param nativeCycles cycles the egg would have without the bonus
+     * @param percent      configured percent, clamped to {@link #EGG_CYCLES_CAP_PERCENT}
+     * @param carry        carry from the previous egg of the same player, normally {@code 0}
+     * @return the cycles after the bonus and the carry for the next egg
+     */
+    public static EggBonus eggCyclesWithCarry(int nativeCycles, int percent, long carry) {
+        long boundedCarry = normalizeEggCarry(carry);
+        int cappedPercent = clampPercent(percent, EGG_CYCLES_CAP_PERCENT);
+        if (nativeCycles <= MIN_EGG_CYCLES || cappedPercent <= 0) {
+            // Nothing can be taken from this egg; the remainder stays as it was.
+            return new EggBonus(nativeCycles, nativeCycles, boundedCarry);
+        }
+        long numerator = boundedCarry + (long) nativeCycles * cappedPercent;
+        long reduction = numerator / PERCENT_BASE;
+        long nextCarry = numerator % PERCENT_BASE;
+        if (reduction <= 0L) {
+            // Less than one whole cycle owed yet: the remainder waits for the next egg.
+            return new EggBonus(nativeCycles, nativeCycles, normalizeEggCarry(nextCarry));
+        }
+        int floor = nativeCycles - (int) reduction;
+        if (floor < MIN_EGG_CYCLES) {
+            floor = MIN_EGG_CYCLES;
+            // The reduction was clipped at the one cycle floor; only the applied part is
+            // charged against the owed total, the rest waits as bounded carry.
+            nextCarry = normalizeEggCarry(numerator - (long) (nativeCycles - MIN_EGG_CYCLES) * PERCENT_BASE);
+        } else {
+            // Exactly one whole percent unit per applied reduction: the numerator % 100
+            // remainder is the new carry (always in 0..99, the bound above).
+            nextCarry = normalizeEggCarry(nextCarry);
+        }
+        return new EggBonus(nativeCycles, floor, nextCarry);
+    }
+
+    private static long normalizeEggCarry(long carry) {
+        if (carry <= 0L) return 0L;
+        if (carry > MAX_EGG_CARRY) return MAX_EGG_CARRY;
+        return carry;
+    }
+
+    /**
+     * Egg cycles after the bonus for a single egg with no history.
      *
      * <p>Only ever shortens an egg the player already earned and never below
-     * {@link #MIN_EGG_CYCLES}: an egg with one cycle left, or with no cycle data at all, is
-     * left untouched. {@code Pokemon.setEggCycles} treats a negative cycle count as "hatch
-     * now", which is exactly what this method must never trigger.</p>
+     * {@link #MIN_EGG_CYCLES}. A remainder below one cycle only shows up over many eggs,
+     * so use {@link #eggCyclesWithCarry(int, int, long)} for eggs that belong to a player.</p>
      */
     public static int eggCyclesAfterBonus(int nativeCycles, int percent) {
-        if (nativeCycles <= MIN_EGG_CYCLES) return nativeCycles;
-        int cappedPercent = clampPercent(percent, EGG_CYCLES_CAP_PERCENT);
-        if (cappedPercent <= 0) return nativeCycles;
-        int reduction = (int) ((long) nativeCycles * cappedPercent / PERCENT_BASE);
-        if (reduction <= 0) return nativeCycles;
-        int result = nativeCycles - reduction;
-        return result < MIN_EGG_CYCLES ? MIN_EGG_CYCLES : result;
+        return eggCyclesWithCarry(nativeCycles, percent, 0L).cycles();
     }
 }

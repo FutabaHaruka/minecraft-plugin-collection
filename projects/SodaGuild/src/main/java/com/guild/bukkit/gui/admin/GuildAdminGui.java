@@ -99,6 +99,9 @@ public final class GuildAdminGui implements Listener {
      */
     private static final long PERMANENT_MUTE_UNTIL = 4102444800000L; // 2100-01-01T00:00:00Z
 
+    /** Shown whenever a page rendered from an older {@code updated_at} tries to submit. */
+    private static final String STALE_PAGE = "该页面打开后公会已被修改，已刷新，请重新核对后再操作。";
+
     /** Which audited member call a pending change maps to. */
     private enum MemberKind {
         KICK, ROLE, MUTE, TRANSFER
@@ -231,13 +234,14 @@ public final class GuildAdminGui implements Listener {
             openList(player, "", 0);
             return;
         }
+        GuildAdminGateway.Timestamps stamps = timestamps(guildId);
+        long version = stamps == null ? 0L : stamps.getUpdatedAt();
         GuildAdminInventoryHolder holder = GuildAdminInventoryHolder.guild(player.getUniqueId(),
-                GuildAdminInventoryHolder.Page.DETAIL, guildId);
+                GuildAdminInventoryHolder.Page.DETAIL, guildId).withVersion(version);
         Inventory inventory = create(holder, LIST_SIZE, "&c管理面板 · " + guild.getNamePlain());
         for (int slot = 0; slot < LIST_SLOTS; slot++) {
             inventory.setItem(slot, GuildGuiIcons.filler());
         }
-        GuildAdminGateway.Timestamps stamps = timestamps(guildId);
         inventory.setItem(4, GuildGuiIcons.item(Material.BOOK, 1, (short) 0, "&e" + guild.getName(), toLore(lines(
                 "&7ID: &f" + guild.getId(),
                 "&7标签: " + emptyTo(guild.getTagDisplay(), "&7无"),
@@ -298,8 +302,10 @@ public final class GuildAdminGui implements Listener {
         List<GuildView.MemberView> members = sortedMembers(guild);
         int pages = GuildAdminQuery.pageCount(members.size(), LIST_SLOTS);
         int page = GuildAdminQuery.clamp(index, pages);
+        GuildAdminGateway.Timestamps stamps = timestamps(guildId);
+        long version = stamps == null ? 0L : stamps.getUpdatedAt();
         GuildAdminInventoryHolder holder = GuildAdminInventoryHolder.guild(player.getUniqueId(),
-                GuildAdminInventoryHolder.Page.MEMBERS, guildId).atIndex(page);
+                GuildAdminInventoryHolder.Page.MEMBERS, guildId).withVersion(version).atIndex(page);
         Inventory inventory = create(holder, LIST_SIZE, "&c成员 · " + guild.getNamePlain());
         for (int slot = 0; slot < LIST_SLOTS; slot++) {
             inventory.setItem(slot, GuildGuiIcons.filler());
@@ -385,8 +391,11 @@ public final class GuildAdminGui implements Listener {
             openList(player, "", 0);
             return;
         }
+        GuildAdminGateway.Timestamps stamps = timestamps(guildId);
+        long version = stamps == null ? 0L : stamps.getUpdatedAt();
         GuildAdminInventoryHolder holder = GuildAdminInventoryHolder.guild(player.getUniqueId(),
-                GuildAdminInventoryHolder.Page.LEVEL, guildId).withPending(pendingLevel, pendingExperience);
+                GuildAdminInventoryHolder.Page.LEVEL, guildId).withVersion(version)
+                .withPending(pendingLevel, pendingExperience);
         Inventory inventory = create(holder, SMALL_SIZE, "&c等级与经验 · " + guild.getNamePlain());
         for (int slot = 0; slot < SMALL_SIZE; slot++) {
             inventory.setItem(slot, GuildGuiIcons.filler());
@@ -435,8 +444,10 @@ public final class GuildAdminGui implements Listener {
             openList(player, "", 0);
             return;
         }
+        GuildAdminGateway.Timestamps stamps = timestamps(guildId);
+        long version = stamps == null ? 0L : stamps.getUpdatedAt();
         GuildAdminInventoryHolder holder = GuildAdminInventoryHolder.guild(player.getUniqueId(),
-                GuildAdminInventoryHolder.Page.PROFILE, guildId);
+                GuildAdminInventoryHolder.Page.PROFILE, guildId).withVersion(version);
         Inventory inventory = create(holder, SMALL_SIZE, "&c资料编辑 · " + guild.getNamePlain());
         for (int slot = 0; slot < SMALL_SIZE; slot++) {
             inventory.setItem(slot, GuildGuiIcons.filler());
@@ -461,15 +472,14 @@ public final class GuildAdminGui implements Listener {
     // ---------------------------------------------------------------- confirm
 
     private void openConfirm(Player player, long guildId, GuildAdminInventoryHolder.Confirm confirm,
-                             Integer pendingLevel, Long pendingExperience) {
+                             Integer pendingLevel, Long pendingExperience, long expectedVersion) {
         GuildView guild = safeFind(guildId);
         if (guild == null) {
             messages.send(player, "error.not-found");
             openList(player, "", 0);
             return;
         }
-        GuildAdminGateway.Timestamps stamps = timestamps(guildId);
-        long version = stamps == null ? 0L : stamps.getUpdatedAt();
+        long version = expectedVersion;
         GuildAdminInventoryHolder holder = GuildAdminInventoryHolder.confirming(player.getUniqueId(), guildId,
                 confirm, pendingLevel, pendingExperience, version);
         Inventory inventory = create(holder, SMALL_SIZE, "&c确认操作 · " + guild.getNamePlain());
@@ -848,7 +858,7 @@ public final class GuildAdminGui implements Listener {
         // The digest must be part of the holder BEFORE it is bound to the inventory,
         // otherwise the confirmation page would receive an empty digest.
         GuildAdminInventoryHolder holder = GuildAdminInventoryHolder.snapshot(player.getUniqueId(), fileName, page)
-                .withExpectedDigest(preview == null ? "" : preview.getDigest());
+                .withExpectedDigest(preview != null && preview.isLoadable() ? preview.getDigest() : "");
         Inventory inventory = create(holder, LIST_SIZE, "&c快照预检 · " + fileName);
         for (int slot = 0; slot < LIST_SLOTS; slot++) {
             inventory.setItem(slot, GuildGuiIcons.filler());
@@ -925,7 +935,7 @@ public final class GuildAdminGui implements Listener {
         String fileName = holder.getSubject();
         switch (slot) {
             case SLOT_STATUS:
-                openImportConfirm(player, fileName, holder.getExpectedDigest());
+                if (!holder.getExpectedDigest().isEmpty()) openImportConfirm(player, fileName, holder.getExpectedDigest());
                 return;
             case SLOT_ACTION: openStorage(player); return;
             case SLOT_PREV: openSnapshot(player, fileName, holder.getIndex() - 1); return;
@@ -1018,7 +1028,8 @@ public final class GuildAdminGui implements Listener {
                     messages.send(player, "error.no-permission");
                     return;
                 }
-                openConfirm(player, guildId, GuildAdminInventoryHolder.Confirm.DELETE, null, null);
+                openConfirm(player, guildId, GuildAdminInventoryHolder.Confirm.DELETE, null, null,
+                        holder.getVersion());
                 return;
             case SLOT_PREV: openList(player, "", 0); return;
             case SLOT_PAGE: return;
@@ -1066,6 +1077,11 @@ public final class GuildAdminGui implements Listener {
             openMembers(player, guildId, 0);
             return;
         }
+        if (!matchesVersion(guildId, holder.getVersion())) {
+            say(player, ChatColor.RED, STALE_PAGE);
+            openMember(player, guildId, targetId);
+            return;
+        }
         GuildRole current = parseRole(member.getRole());
         switch (slot) {
             case 9: {
@@ -1074,7 +1090,8 @@ public final class GuildAdminGui implements Listener {
                     say(player, ChatColor.RED, "该职位无法再提升。");
                     return;
                 }
-                requestMemberChange(player, guildId, targetId, MemberKind.ROLE, next, false, true);
+                requestMemberChange(player, guildId, targetId, MemberKind.ROLE, next, false, true,
+                        holder.getVersion());
                 return;
             }
             case 10: {
@@ -1083,14 +1100,17 @@ public final class GuildAdminGui implements Listener {
                     say(player, ChatColor.RED, "会长职位不能通过面板调整。");
                     return;
                 }
-                requestMemberChange(player, guildId, targetId, MemberKind.ROLE, next, false, true);
+                requestMemberChange(player, guildId, targetId, MemberKind.ROLE, next, false, true,
+                        holder.getVersion());
                 return;
             }
             case 11:
-                requestMemberChange(player, guildId, targetId, MemberKind.MUTE, null, !member.isMuted(), true);
+                requestMemberChange(player, guildId, targetId, MemberKind.MUTE, null, !member.isMuted(), true,
+                        holder.getVersion());
                 return;
             case 13:
-                requestMemberChange(player, guildId, targetId, MemberKind.KICK, null, false, false);
+                requestMemberChange(player, guildId, targetId, MemberKind.KICK, null, false, false,
+                        holder.getVersion());
                 return;
             case 14:
                 openTransferConfirm(player, guildId, targetId, holder.getVersion());
@@ -1100,30 +1120,41 @@ public final class GuildAdminGui implements Listener {
         }
     }
 
-    /** Asks for the audited reason, then submits one member change. */
+    /** Asks for the audited reason, then submits one member change against the rendered version. */
     private void requestMemberChange(final Player player, final long guildId, final UUID targetId,
                                      final MemberKind kind, final GuildRole role,
-                                     final boolean muted, final boolean backToMember) {
+                                     final boolean muted, final boolean backToMember, final long version) {
         if (gateway == null) {
             say(player, ChatColor.RED, "管理写入后端未接入，无法提交成员变更。");
             return;
         }
+        if (!canEdit(player)) {
+            messages.send(player, "error.no-permission");
+            return;
+        }
+        if (safeFind(guildId) == null) {
+            messages.send(player, "error.not-found");
+            openList(player, "", 0);
+            return;
+        }
+        if (!matchesVersion(guildId, version)) {
+            say(player, ChatColor.RED, STALE_PAGE);
+            openMember(player, guildId, targetId);
+            return;
+        }
+        player.closeInventory();
         input.request(player, GuildGuiInput.Purpose.ADMIN_REASON, guildId, new GuildGuiInput.Handler() {
             @Override public void onText(Player viewer, GuildGuiInput.Session session, String text) {
-                if (!canEdit(viewer)) {
-                    messages.send(viewer, "error.no-permission");
-                    return;
-                }
-                if (safeFind(guildId) == null) {
-                    messages.send(viewer, "error.not-found");
-                    openList(viewer, "", 0);
-                    return;
-                }
+                GuildView current = safeFind(guildId);
+                boolean exists = current != null && current.getMember(targetId) != null;
+                if (!admitEdit(viewer, guildId, version, exists, GuildAdminInventoryHolder.Page.MEMBER,
+                        targetId)) return;
                 CompletableFuture<GuildView> pending;
                 try {
-                    pending = submitMemberChange(viewer, guildId, targetId, kind, role, muted, text);
+                    pending = submitMemberChange(viewer, guildId, targetId, kind, role, muted, version, text);
                 } catch (RuntimeException failure) {
                     say(viewer, ChatColor.RED, describe(failure));
+                    openMember(viewer, guildId, targetId);
                     return;
                 }
                 pending.whenComplete((view, failure) -> input.runOnPrimaryThread(() -> {
@@ -1144,12 +1175,10 @@ public final class GuildAdminGui implements Listener {
         });
     }
 
-    /** One audited member call for the requested kind. */
+    /** One audited member call for the requested kind, bound to the page version it was rendered with. */
     private CompletableFuture<GuildView> submitMemberChange(Player player, long guildId, UUID targetId,
                                                             MemberKind kind, GuildRole role,
-                                                            boolean muted, String reason) {
-        GuildAdminGateway.Timestamps stamps = timestamps(guildId);
-        long version = stamps == null ? 0L : stamps.getUpdatedAt();
+                                                            boolean muted, long version, String reason) {
         UUID actorId = player.getUniqueId();
         String actorName = player.getName();
         String targetName = displayName(targetId);
@@ -1169,13 +1198,18 @@ public final class GuildAdminGui implements Listener {
     private void clickLevel(Player player, GuildAdminInventoryHolder holder, int slot) {
         long guildId = holder.getGuildId();
         switch (slot) {
-            case 9: requestLevel(player, guildId); return;
-            case 10: requestExperience(player, guildId); return;
-            case 11: requestDelta(player, guildId, true); return;
-            case 12: requestDelta(player, guildId, false); return;
+            case 9: requestLevel(player, guildId, holder.getVersion()); return;
+            case 10: requestExperience(player, guildId, holder.getVersion()); return;
+            case 11: requestDelta(player, guildId, true, holder.getVersion()); return;
+            case 12: requestDelta(player, guildId, false, holder.getVersion()); return;
             case 16:
+                if (!matchesVersion(guildId, holder.getVersion())) {
+                    say(player, ChatColor.RED, STALE_PAGE);
+                    openLevel(player, guildId, null, null);
+                    return;
+                }
                 openConfirm(player, guildId, GuildAdminInventoryHolder.Confirm.LEVEL,
-                        holder.getPendingLevel(), holder.getPendingExperience());
+                        holder.getPendingLevel(), holder.getPendingExperience(), holder.getVersion());
                 return;
             case 17: openLevel(player, guildId, null, null); return;
             case SMALL_BACK: openDetail(player, guildId); return;
@@ -1187,11 +1221,11 @@ public final class GuildAdminGui implements Listener {
     private void clickProfile(Player player, GuildAdminInventoryHolder holder, int slot) {
         long guildId = holder.getGuildId();
         switch (slot) {
-            case 9: requestProfileText(player, guildId, GuildGuiInput.Purpose.ADMIN_RENAME); return;
-            case 10: requestProfileText(player, guildId, GuildGuiInput.Purpose.ADMIN_TAG); return;
-            case 11: requestProfileText(player, guildId, GuildGuiInput.Purpose.ADMIN_TAG_COLOR); return;
-            case 12: requestProfileText(player, guildId, GuildGuiInput.Purpose.ADMIN_MOTD); return;
-            case 14: togglePublic(player, guildId); return;
+            case 9: requestProfileText(player, guildId, GuildGuiInput.Purpose.ADMIN_RENAME, holder.getVersion()); return;
+            case 10: requestProfileText(player, guildId, GuildGuiInput.Purpose.ADMIN_TAG, holder.getVersion()); return;
+            case 11: requestProfileText(player, guildId, GuildGuiInput.Purpose.ADMIN_TAG_COLOR, holder.getVersion()); return;
+            case 12: requestProfileText(player, guildId, GuildGuiInput.Purpose.ADMIN_MOTD, holder.getVersion()); return;
+            case 14: togglePublic(player, guildId, holder.getVersion()); return;
             case SMALL_BACK: openDetail(player, guildId); return;
             case SMALL_CLOSE: player.closeInventory(); return;
             default: break;
@@ -1215,10 +1249,11 @@ public final class GuildAdminGui implements Listener {
         }
     }
 
-    /** Asks for the audited reason, then transfers ownership. */
+    /** Asks for the audited reason, then transfers ownership against the rendered version. */
     private void acceptTransfer(final Player player, GuildAdminInventoryHolder holder) {
         final long guildId = holder.getGuildId();
         final UUID targetId = holder.getTargetId();
+        final long version = holder.getVersion();
         if (!canEdit(player)) {
             messages.send(player, "error.no-permission");
             return;
@@ -1229,20 +1264,31 @@ public final class GuildAdminGui implements Listener {
             openList(player, "", 0);
             return;
         }
+        if (!matchesVersion(guildId, version)) {
+            say(player, ChatColor.RED, STALE_PAGE);
+            openTransferConfirm(player, guildId, targetId, currentVersion(guildId));
+            return;
+        }
         if (gateway == null) {
             say(player, ChatColor.RED, "管理写入后端未接入，无法转让会长。");
             return;
         }
-        final long version = holder.getVersion();
+        player.closeInventory();
         input.request(player, GuildGuiInput.Purpose.ADMIN_REASON, guildId, new GuildGuiInput.Handler() {
             @Override public void onText(Player viewer, GuildGuiInput.Session session, String text) {
                 if (!canEdit(viewer)) {
                     messages.send(viewer, "error.no-permission");
                     return;
                 }
-                if (safeFind(guildId) == null) {
+                GuildView current = safeFind(guildId);
+                if (current == null || targetId == null || current.getMember(targetId) == null) {
                     messages.send(viewer, "error.not-found");
                     openList(viewer, "", 0);
+                    return;
+                }
+                if (!matchesVersion(guildId, version)) {
+                    say(viewer, ChatColor.RED, STALE_PAGE);
+                    openTransferConfirm(viewer, guildId, targetId, currentVersion(guildId));
                     return;
                 }
                 CompletableFuture<GuildView> pending;
@@ -1251,6 +1297,7 @@ public final class GuildAdminGui implements Listener {
                             viewer.getUniqueId(), viewer.getName(), text);
                 } catch (RuntimeException failure) {
                     say(viewer, ChatColor.RED, describe(failure));
+                    openDetail(viewer, guildId);
                     return;
                 }
                 pending.whenComplete((view, failure) -> input.runOnPrimaryThread(() -> {
@@ -1281,7 +1328,8 @@ public final class GuildAdminGui implements Listener {
         }
         say(player, ChatColor.YELLOW, "请再次输入完整快照文件名 " + fileName + " 以确认导入；输入其他内容将取消。");
         final GuildStorageActions actions = storageActions;
-        input.request(player, GuildGuiInput.Purpose.ADMIN_DELETE_CONFIRM, 0L, new GuildGuiInput.Handler() {
+        player.closeInventory();
+        input.request(player, GuildGuiInput.Purpose.ADMIN_IMPORT_CONFIRM, 0L, new GuildGuiInput.Handler() {
             @Override public void onText(Player viewer, GuildGuiInput.Session session, String text) {
                 if (!canStorage(viewer)) {
                     messages.send(viewer, "error.no-permission");
@@ -1292,6 +1340,13 @@ public final class GuildAdminGui implements Listener {
                     openSnapshot(viewer, fileName, 0);
                     return;
                 }
+                // Chat consumes a single-use session after the confirmation inventory has closed.
+                if (storageActions != actions || !digest.matches("[0-9a-f]{64}")
+                        || !session.getViewerId().equals(viewer.getUniqueId())) {
+                    say(viewer, ChatColor.RED, "快照确认页已失效，请重新预检后再导入。");
+                    openStorage(viewer);
+                    return;
+                }
                 CompletableFuture<GuildStorageActions.ImportResult> pending;
                 try {
                     pending = actions.importSnapshot(fileName, digest);
@@ -1300,7 +1355,7 @@ public final class GuildAdminGui implements Listener {
                     return;
                 }
                 pending.whenComplete((result, failure) -> input.runOnPrimaryThread(() -> {
-                    if (!viewer.isOnline()) return;
+                    if (!viewer.isOnline() || !canStorage(viewer)) return;
                     if (failure != null) {
                         say(viewer, ChatColor.RED, "导入失败：" + describe(failure));
                         openStorage(viewer);
@@ -1432,6 +1487,11 @@ public final class GuildAdminGui implements Listener {
     // ------------------------------------------------------------------- input
 
     private void requestSearch(final Player player) {
+        if (!canView(player)) {
+            messages.send(player, "error.no-permission");
+            return;
+        }
+        player.closeInventory();
         input.request(player, GuildGuiInput.Purpose.ADMIN_SEARCH, 0L, new GuildGuiInput.Handler() {
             @Override public void onText(Player viewer, GuildGuiInput.Session session, String text) {
                 if (!canView(viewer)) {
@@ -1443,10 +1503,13 @@ public final class GuildAdminGui implements Listener {
         });
     }
 
-    private void requestLevel(final Player player, final long guildId) {
+    private void requestLevel(final Player player, final long guildId, final long version) {
+        if (!canBeginEditInput(player, guildId, version, GuildAdminInventoryHolder.Page.LEVEL)) return;
+        player.closeInventory();
         input.request(player, GuildGuiInput.Purpose.ADMIN_SET_LEVEL, guildId, new GuildGuiInput.Handler() {
             @Override public void onText(Player viewer, GuildGuiInput.Session session, String text) {
-                if (!canEdit(viewer) || !stillBound(viewer, guildId, GuildAdminInventoryHolder.Page.LEVEL)) return;
+                if (!admitEdit(viewer, guildId, version, safeFind(guildId) != null,
+                        GuildAdminInventoryHolder.Page.LEVEL, null)) return;
                 Integer level = GuildAdminValues.parseLevel(text, Guild.MIN_LEVEL, maxLevel());
                 if (level == null) {
                     say(viewer, ChatColor.RED,
@@ -1459,10 +1522,13 @@ public final class GuildAdminGui implements Listener {
         });
     }
 
-    private void requestExperience(final Player player, final long guildId) {
+    private void requestExperience(final Player player, final long guildId, final long version) {
+        if (!canBeginEditInput(player, guildId, version, GuildAdminInventoryHolder.Page.LEVEL)) return;
+        player.closeInventory();
         input.request(player, GuildGuiInput.Purpose.ADMIN_SET_EXPERIENCE, guildId, new GuildGuiInput.Handler() {
             @Override public void onText(Player viewer, GuildGuiInput.Session session, String text) {
-                if (!canEdit(viewer) || !stillBound(viewer, guildId, GuildAdminInventoryHolder.Page.LEVEL)) return;
+                if (!admitEdit(viewer, guildId, version, safeFind(guildId) != null,
+                        GuildAdminInventoryHolder.Page.LEVEL, null)) return;
                 Long experience = GuildAdminValues.parseExperience(text);
                 if (experience == null) {
                     say(viewer, ChatColor.RED, "经验必须是不小于 0 的整数。");
@@ -1474,20 +1540,19 @@ public final class GuildAdminGui implements Listener {
         });
     }
 
-    private void requestDelta(final Player player, final long guildId, final boolean increase) {
+    private void requestDelta(final Player player, final long guildId, final boolean increase,
+                              final long version) {
+        if (!canBeginEditInput(player, guildId, version, GuildAdminInventoryHolder.Page.LEVEL)) return;
+        player.closeInventory();
         input.request(player, GuildGuiInput.Purpose.ADMIN_ADJUST_EXPERIENCE, guildId, new GuildGuiInput.Handler() {
             @Override public void onText(Player viewer, GuildGuiInput.Session session, String text) {
-                if (!canEdit(viewer) || !stillBound(viewer, guildId, GuildAdminInventoryHolder.Page.LEVEL)) return;
+                GuildView guild = safeFind(guildId);
+                if (!admitEdit(viewer, guildId, version, guild != null,
+                        GuildAdminInventoryHolder.Page.LEVEL, null)) return;
                 Long delta = GuildAdminValues.parseDelta(text);
                 if (delta == null) {
                     say(viewer, ChatColor.RED, "请输入不为 0 的整数增量。");
                     openLevel(viewer, guildId, null, null);
-                    return;
-                }
-                GuildView guild = safeFind(guildId);
-                if (guild == null) {
-                    messages.send(viewer, "error.not-found");
-                    openList(viewer, "", 0);
                     return;
                 }
                 long signed = increase ? Math.abs(delta.longValue()) : -Math.abs(delta.longValue());
@@ -1498,43 +1563,81 @@ public final class GuildAdminGui implements Listener {
     }
 
     private void requestProfileText(final Player player, final long guildId,
-                                    final GuildGuiInput.Purpose purpose) {
-        if (!canEdit(player)) {
-            messages.send(player, "error.no-permission");
-            return;
-        }
+                                    final GuildGuiInput.Purpose purpose, final long version) {
+        if (!canBeginEditInput(player, guildId, version, GuildAdminInventoryHolder.Page.PROFILE)) return;
+        player.closeInventory();
         input.request(player, purpose, guildId, new GuildGuiInput.Handler() {
             @Override public void onText(Player viewer, GuildGuiInput.Session session, String text) {
-                if (!canEdit(viewer)) {
-                    messages.send(viewer, "error.no-permission");
-                    return;
-                }
-                if (safeFind(guildId) == null) {
-                    messages.send(viewer, "error.not-found");
-                    openList(viewer, "", 0);
-                    return;
-                }
-                submitProfileText(viewer, guildId, purpose, text);
+                if (!admitEdit(viewer, guildId, version, safeFind(guildId) != null,
+                        GuildAdminInventoryHolder.Page.PROFILE, null)) return;
+                submitProfileText(viewer, guildId, purpose, version, text);
             }
         });
     }
 
-    // ----------------------------------------------------------------- actions
+    /** True when the viewer may start an audited edit prompt from an editable page rendered at {@code version}. */
+    private boolean canBeginEditInput(Player player, long guildId, long version,
+                                      GuildAdminInventoryHolder.Page refreshPage) {
+        boolean exists = safeFind(guildId) != null;
+        GuildAdminSessionRules.Rejection rejection =
+                GuildAdminSessionRules.checkEditSession(canEdit(player), exists, matchesVersion(guildId, version));
+        if (rejection == null) return true;
+        rejectEditSession(player, guildId, rejection, refreshPage, null);
+        return false;
+    }
 
-    /** Submits one profile field through the matching audited call. */
-    private void submitProfileText(final Player player, final long guildId, GuildGuiInput.Purpose purpose,
-                                   final String text) {
-        if (gateway == null) {
-            say(player, ChatColor.RED, "管理写入后端未接入，无法提交资料修改。");
+    /**
+     * Guard for the chat text that arrives after the prompt closed the inventory: the
+     * viewer must still hold {@code guild.admin.edit}, the guild (and for member actions
+     * the target) must still exist, and the committed version must still match the page.
+     */
+    private boolean admitEdit(Player viewer, long guildId, long version, boolean targetExists,
+                              GuildAdminInventoryHolder.Page refreshPage, UUID targetId) {
+        GuildAdminSessionRules.Rejection rejection =
+                GuildAdminSessionRules.checkEditSession(canEdit(viewer), targetExists,
+                        matchesVersion(guildId, version));
+        if (rejection == null) return true;
+        rejectEditSession(viewer, guildId, rejection, refreshPage, targetId);
+        return false;
+    }
+
+    private void rejectEditSession(Player player, long guildId, GuildAdminSessionRules.Rejection rejection,
+                                   GuildAdminInventoryHolder.Page refreshPage, UUID targetId) {
+        if (rejection == GuildAdminSessionRules.Rejection.NO_PERMISSION) {
+            messages.send(player, "error.no-permission");
             return;
         }
-        final GuildAdminGateway.Timestamps stamps = timestamps(guildId);
-        if (stamps == null) {
+        if (rejection == GuildAdminSessionRules.Rejection.NOT_FOUND) {
             messages.send(player, "error.not-found");
             openList(player, "", 0);
             return;
         }
-        final long version = stamps.getUpdatedAt();
+        say(player, ChatColor.RED, STALE_PAGE);
+        if (refreshPage == GuildAdminInventoryHolder.Page.MEMBER && targetId != null) {
+            openMember(player, guildId, targetId);
+        } else if (refreshPage == GuildAdminInventoryHolder.Page.PROFILE) {
+            openProfile(player, guildId);
+        } else if (refreshPage == GuildAdminInventoryHolder.Page.LEVEL) {
+            openLevel(player, guildId, null, null);
+        } else {
+            openList(player, "", 0);
+        }
+    }
+
+    // ----------------------------------------------------------------- actions
+
+    /** Submits one profile field through the matching audited call, bound to the rendered version. */
+    private void submitProfileText(final Player player, final long guildId, GuildGuiInput.Purpose purpose,
+                                   final long version, final String text) {
+        if (gateway == null) {
+            say(player, ChatColor.RED, "管理写入后端未接入，无法提交资料修改。");
+            return;
+        }
+        if (safeFind(guildId) == null) {
+            messages.send(player, "error.not-found");
+            openList(player, "", 0);
+            return;
+        }
         final UUID actorId = player.getUniqueId();
         final String actorName = player.getName();
         CompletableFuture<GuildView> pending;
@@ -1563,6 +1666,7 @@ public final class GuildAdminGui implements Listener {
             }
         } catch (RuntimeException failure) {
             say(player, ChatColor.RED, describe(failure));
+            openProfile(player, guildId);
             return;
         }
         pending.whenComplete((view, failure) -> input.runOnPrimaryThread(() -> {
@@ -1572,16 +1676,16 @@ public final class GuildAdminGui implements Listener {
             } else {
                 say(player, ChatColor.GREEN, success);
             }
-            if (stillShowing(player, GuildAdminInventoryHolder.Page.PROFILE)) openProfile(player, guildId);
+            if (canEdit(player) && noOtherPendingUi(player)) openProfile(player, guildId);
         }));
     }
 
-    private void togglePublic(Player player, long guildId) {
+    private void togglePublic(final Player player, final long guildId, final long version) {
         if (!canEdit(player)) {
             messages.send(player, "error.no-permission");
             return;
         }
-        GuildView guild = safeFind(guildId);
+        final GuildView guild = safeFind(guildId);
         if (guild == null) {
             messages.send(player, "error.not-found");
             openList(player, "", 0);
@@ -1591,18 +1695,18 @@ public final class GuildAdminGui implements Listener {
             say(player, ChatColor.RED, "管理写入后端未接入，无法切换公开状态。");
             return;
         }
-        GuildAdminGateway.Timestamps stamps = timestamps(guildId);
-        if (stamps == null) {
-            messages.send(player, "error.not-found");
-            openList(player, "", 0);
+        if (!matchesVersion(guildId, version)) {
+            say(player, ChatColor.RED, STALE_PAGE);
+            openProfile(player, guildId);
             return;
         }
         CompletableFuture<GuildView> pending;
         try {
-            pending = gateway.setPublic(guildId, !guild.isPublicGuild(), stamps.getUpdatedAt(),
+            pending = gateway.setPublic(guildId, !guild.isPublicGuild(), version,
                     player.getUniqueId(), player.getName(), "管理面板切换公开状态");
         } catch (RuntimeException failure) {
             say(player, ChatColor.RED, describe(failure));
+            openProfile(player, guildId);
             return;
         }
         pending.whenComplete((view, failure) -> input.runOnPrimaryThread(() -> {
@@ -1612,7 +1716,10 @@ public final class GuildAdminGui implements Listener {
             } else {
                 say(player, ChatColor.GREEN, "公开状态已更新并写入审计。");
             }
-            if (stillShowing(player, GuildAdminInventoryHolder.Page.PROFILE)) openProfile(player, guildId);
+            GuildAdminInventoryHolder open = ownHolder(player, GuildAdminInventoryHolder.Page.PROFILE);
+            if (canEdit(player) && open != null && open.getGuildId() == guildId && !input.has(player.getUniqueId())) {
+                openProfile(player, guildId);
+            }
         }));
     }
 
@@ -1637,26 +1744,37 @@ public final class GuildAdminGui implements Listener {
             say(player, ChatColor.RED, "管理写入后端未接入，无法提交该操作。");
             return;
         }
-        final GuildAdminGateway.Timestamps stamps = timestamps(guildId);
-        if (stamps == null) {
-            messages.send(player, "error.not-found");
-            openList(player, "", 0);
-            return;
-        }
-        if (holder.getVersion() != 0L && stamps.getUpdatedAt() != holder.getVersion()) {
-            say(player, ChatColor.RED, "该公会在确认页打开后已被修改，已刷新确认页，请重新核对。");
-            openConfirm(player, guildId, confirm, holder.getPendingLevel(), holder.getPendingExperience());
+        final long version = holder.getVersion();
+        if (!matchesVersion(guildId, version)) {
+            say(player, ChatColor.RED, STALE_PAGE);
+            if (confirm == GuildAdminInventoryHolder.Confirm.DELETE) {
+                openConfirm(player, guildId, confirm, null, null, currentVersion(guildId));
+            } else {
+                openConfirm(player, guildId, confirm, holder.getPendingLevel(),
+                        holder.getPendingExperience(), currentVersion(guildId));
+            }
             return;
         }
         final int level = effectiveLevel(guild, holder.getPendingLevel());
         final long experience = effectiveExperience(guild, holder.getPendingExperience());
+        player.closeInventory();
         input.request(player, GuildGuiInput.Purpose.ADMIN_REASON, guildId, new GuildGuiInput.Handler() {
             @Override public void onText(Player viewer, GuildGuiInput.Session session, String text) {
                 if (!confirmAllowed(viewer, guildId, confirm)) return;
+                if (!matchesVersion(guildId, version)) {
+                    say(viewer, ChatColor.RED, STALE_PAGE);
+                    if (confirm == GuildAdminInventoryHolder.Confirm.DELETE) {
+                        openConfirm(viewer, guildId, confirm, null, null, currentVersion(guildId));
+                    } else {
+                        openConfirm(viewer, guildId, confirm, holder.getPendingLevel(),
+                                holder.getPendingExperience(), currentVersion(guildId));
+                    }
+                    return;
+                }
                 if (confirm == GuildAdminInventoryHolder.Confirm.LEVEL) {
-                    submitLevel(viewer, guildId, level, experience, stamps.getUpdatedAt(), text);
+                    submitLevel(viewer, guildId, level, experience, version, text);
                 } else {
-                    requestDeleteId(viewer, guildId, stamps.getUpdatedAt(), text);
+                    requestDeleteId(viewer, guildId, version, text);
                 }
             }
         });
@@ -1664,11 +1782,37 @@ public final class GuildAdminGui implements Listener {
 
     private void requestDeleteId(final Player player, final long guildId, final long expectedVersion,
                                  final String reason) {
+        if (!canDelete(player)) {
+            messages.send(player, "error.no-permission");
+            return;
+        }
+        if (safeFind(guildId) == null) {
+            messages.send(player, "error.not-found");
+            openList(player, "", 0);
+            return;
+        }
+        if (!matchesVersion(guildId, expectedVersion)) {
+            say(player, ChatColor.RED, STALE_PAGE);
+            openConfirm(player, guildId, GuildAdminInventoryHolder.Confirm.DELETE, null, null,
+                    currentVersion(guildId));
+            return;
+        }
         say(player, ChatColor.YELLOW, "请再次输入公会 ID " + guildId + " 以确认删除；输入其他内容将取消。");
         input.request(player, GuildGuiInput.Purpose.ADMIN_DELETE_CONFIRM, guildId, new GuildGuiInput.Handler() {
             @Override public void onText(Player viewer, GuildGuiInput.Session session, String text) {
                 if (!canDelete(viewer)) {
                     messages.send(viewer, "error.no-permission");
+                    return;
+                }
+                if (safeFind(guildId) == null) {
+                    messages.send(viewer, "error.not-found");
+                    openList(viewer, "", 0);
+                    return;
+                }
+                if (!matchesVersion(guildId, expectedVersion)) {
+                    say(viewer, ChatColor.RED, STALE_PAGE);
+                    openConfirm(viewer, guildId, GuildAdminInventoryHolder.Confirm.DELETE, null, null,
+                            currentVersion(guildId));
                     return;
                 }
                 Long typed = GuildAdminValues.parseGuildId(text);
@@ -1792,14 +1936,24 @@ public final class GuildAdminGui implements Listener {
         }
         buffs.reloadAsync(new GuildBuffService.ReloadListener() {
             @Override public void onReloadResult(GuildBuffService.ReloadOutcome outcome, String detail) {
-                switch (outcome) {
-                    case SUCCESS: messages.send(player, "admin.buff-reload-success"); break;
-                    case BUSY: messages.send(player, "admin.buff-reload-busy"); break;
-                    default:
-                        messages.send(player, "admin.buff-reload-failed", detail == null ? "" : detail);
-                        break;
-                }
-                if (stillShowing(player, GuildAdminInventoryHolder.Page.STATUS)) openStatus(player);
+                input.runOnPrimaryThread(() -> {
+                    if (!player.isOnline()) return;
+                    if (!canReconcile(player)) {
+                        messages.send(player, "error.no-permission");
+                        return;
+                    }
+                    switch (outcome) {
+                        case SUCCESS:
+                            messages.send(player, "admin.buff-reload-success");
+                            player.sendMessage(buffs.diagnostics());
+                            break;
+                        case BUSY: messages.send(player, "admin.buff-reload-busy"); break;
+                        default:
+                            messages.send(player, "admin.buff-reload-failed", detail == null ? "" : detail);
+                            break;
+                    }
+                    if (stillShowing(player, GuildAdminInventoryHolder.Page.STATUS)) openStatus(player);
+                });
             }
         });
     }
@@ -1905,21 +2059,35 @@ public final class GuildAdminGui implements Listener {
         inventory.setItem(SLOT_CLOSE, GuildGuiIcons.button(Material.BARRIER, "&c关闭"));
     }
 
-    private boolean stillShowing(Player player, GuildAdminInventoryHolder.Page page) {
+    /** The open top inventory when it is this viewer's admin holder for {@code page}; otherwise null. */
+    private GuildAdminInventoryHolder ownHolder(Player player, GuildAdminInventoryHolder.Page page) {
         if (!(player.getOpenInventory().getTopInventory().getHolder() instanceof GuildAdminInventoryHolder)) {
-            return false;
+            return null;
         }
         GuildAdminInventoryHolder open =
                 (GuildAdminInventoryHolder) player.getOpenInventory().getTopInventory().getHolder();
-        return open.getPage() == page && open.getViewerId().equals(player.getUniqueId());
+        if (open.getPage() != page || !open.getViewerId().equals(player.getUniqueId())) return null;
+        return open;
     }
 
-    /** True when the viewer still has this guild's page open, so a late reply cannot act elsewhere. */
-    private boolean stillBound(Player player, long guildId, GuildAdminInventoryHolder.Page page) {
-        if (!stillShowing(player, page)) return false;
-        GuildAdminInventoryHolder open =
-                (GuildAdminInventoryHolder) player.getOpenInventory().getTopInventory().getHolder();
-        return open.getGuildId() == guildId;
+    private boolean stillShowing(Player player, GuildAdminInventoryHolder.Page page) {
+        return ownHolder(player, page) != null;
+    }
+
+    /** The viewer has no other administrator prompt or panel waiting that a late reply must not replace. */
+    private boolean noOtherPendingUi(Player player) {
+        if (input.has(player.getUniqueId())) return false;
+        return player.getOpenInventory().getType() == org.bukkit.event.inventory.InventoryType.CRAFTING;
+    }
+
+    /** Current committed {@code updated_at} of one guild, or 0 when it cannot be read. */
+    private long currentVersion(long guildId) {
+        return GuildAdminSessionRules.renderedVersion(timestamps(guildId));
+    }
+
+    /** True only when the guild still exists at exactly the version the page was rendered with. */
+    private boolean matchesVersion(long guildId, long expectedVersion) {
+        return GuildAdminSessionRules.matchesVersion(timestamps(guildId), expectedVersion);
     }
 
     private boolean confirmAllowed(Player player, long guildId, GuildAdminInventoryHolder.Confirm confirm) {

@@ -23,6 +23,11 @@ import java.util.function.BooleanSupplier;
  * CaptureEvent$StartCapture      public final player field (CaptureEvent), getBallBonus()/setBallBonus(double)
  * BreedEvent$BreedingTicks       owner (UUID), getBreedingTicks()/setBreedingTicks(int)
  * MoveSkillCooldownEvent         pixelmon, cooldownTicks (public int)
+ * UseMoveSkillEvent              pixelmon, moveSkill, data, handler (public Consumer, null unless
+ *                                another mod called onCooldown(Consumer))
+ *   MoveSkill.onUsed             posts UseMoveSkillEvent, then hands the MoveSkillCooldownEvent
+ *                                to handler when set, else posts it on Pixelmon.EVENT_BUS
+ * Pixelmon.EVENT_BUS             public static final EventBus; private final int busID
  * Pixelmon.storageManager        static IStorageManager; getParty(UUID) -> PlayerPartyStorage
  *   PlayerPartyStorage           public transient TransientData transientData
  *     TransientData              public CaptureCombo captureCombo
@@ -43,6 +48,9 @@ final class PixelmonNativeAdapter {
     private final Map<PixelmonFeature, Handler> handlers =
             new HashMap<PixelmonFeature, Handler>();
     private final Map<PixelmonFeature, String> skipped = new HashMap<PixelmonFeature, String>();
+    /** Late move skill chain, or null when the feature is inactive or its layout mismatched. */
+    private PixelmonMoveSkillCooldown moveSkill;
+    private String moveSkillDiagnostic = "move skill late observer not prepared";
 
     PixelmonNativeAdapter(PixelmonBuffRules rules, BooleanSupplier primaryThread) {
         this.rules = rules;
@@ -72,6 +80,63 @@ final class PixelmonNativeAdapter {
                 skipped.put(feature, feature.setting().key() + " (" + describe(error) + ")");
             }
         }
+        prepareMoveSkillCooldown();
+    }
+
+    /** Wires the move skill late observer; a layout mismatch only disables the handler chain. */
+    private void prepareMoveSkillCooldown() {
+        PixelmonMoveSkillCooldown previous = moveSkill;
+        moveSkill = null;
+        if (previous != null) previous.close();
+        if (!handlers.containsKey(PixelmonFeature.MOVE_SKILL_COOLDOWN)) {
+            moveSkillDiagnostic = "move skill cooldown feature inactive";
+            return;
+        }
+        try {
+            Class<?> useEvent = load("api.events.moveskills.UseMoveSkillEvent");
+            Class<?> cooldownEvent = load("api.events.moveskills.MoveSkillCooldownEvent");
+            moveSkill = new PixelmonMoveSkillCooldown(useEvent, cooldownEvent,
+                    new BooleanSupplier() {
+                        @Override
+                        public boolean getAsBoolean() {
+                            return isPrimaryThread();
+                        }
+                    },
+                    new BooleanSupplier() {
+                        @Override
+                        public boolean getAsBoolean() {
+                            return isActive(PixelmonFeature.MOVE_SKILL_COOLDOWN);
+                        }
+                    },
+                    new PixelmonMoveSkillCooldown.Rule() {
+                        @Override
+                        public boolean apply(Object event) throws Exception {
+                            Handler handler = handlers.get(PixelmonFeature.MOVE_SKILL_COOLDOWN);
+                            return handler != null && handler.apply(event);
+                        }
+                    },
+                    new PixelmonForgeObserver());
+            moveSkillDiagnostic = "move skill late observer awaiting first use event";
+        } catch (Throwable error) {
+            moveSkill = null;
+            moveSkillDiagnostic = "move skill late observer unavailable: " + describe(error);
+        }
+    }
+
+    /** State of the move skill late observer, including any registration failure. */
+    String getMoveSkillDiagnostics() {
+        PixelmonMoveSkillCooldown current = moveSkill;
+        return current == null ? moveSkillDiagnostic : current.getDiagnostic();
+    }
+
+    /**
+     * Entry point {@link PixelmonForgeListener} calls for every native {@code UseMoveSkillEvent}
+     * on the server thread. CatServer dispatches the Bukkit wrapper before the Forge listener
+     * list is read, so the first call installs one late observer for this very dispatch.
+     */
+    public void observeMoveSkill(Object raw, Runnable onApplied) {
+        PixelmonMoveSkillCooldown current = moveSkill;
+        if (current != null) current.observe(raw, onApplied);
     }
 
     private Handler resolve(PixelmonFeature feature) throws Exception {
@@ -338,11 +403,21 @@ final class PixelmonNativeAdapter {
     }
 
     boolean handle(PixelmonFeature feature, Object event) throws Exception {
+        PixelmonMoveSkillCooldown current = moveSkill;
+        if (feature == PixelmonFeature.MOVE_SKILL_COOLDOWN && current != null) {
+            // The chain shares the once-per-event guard, so a cooldown event that went through
+            // the handler is never shortened a second time when it also reaches the bus.
+            return current.handleCooldownEvent(event);
+        }
         Handler handler = handlers.get(feature);
         return handler != null && handler.apply(event);
     }
 
     void close() {
+        PixelmonMoveSkillCooldown current = moveSkill;
+        moveSkill = null;
+        if (current != null) current.close();
+        moveSkillDiagnostic = "closed";
         handlers.clear();
     }
 

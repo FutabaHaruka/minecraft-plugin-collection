@@ -83,7 +83,19 @@ def source_verification(commit, hash_name):
 
 def render_notes(project, version, commit, hash_name):
     notes = RELEASE_NOTES[project]
-    if project == SODA_GUILD and version == "1.0.0":
+    if project == SODA_GUILD and version == "1.0.1":
+        notes = (
+            "SodaGuild 1.0.1 修复管理面板关闭背包后输入等级或经验无效的问题。"
+            "公会资料、成员和等级的编辑会校验原页面版本，防止过期操作覆盖其他管理员的修改。",
+            "在线奖励策略发生变化时，不再静默跳过不匹配的待发项，管理员可通过对账页核对。"
+            "对账按数据库记录分页，不再仅显示每种状态的前 1,000 条。",
+            "Pixelmon 8.4.2 的牧场蛋加成支持累计不足一周期的奖励，改进场外技能冷却兼容性。"
+            "通过 `/sodaguild admin buff status` 查看运行状态、事件命中次数和异常。",
+            "升级前停服并备份数据库与配置，替换原插件 JAR 后启动。沿用 v4 存储结构与现有配置，"
+            "Pixelmon 仍需在 `buff.yml` 中同时开启总开关和所需分项。",
+        )
+        verification = "本版为 Java 8 预发布。自动化测试与隔离事件验证不能替代完整 CatServer 实服验收。"
+    elif project == SODA_GUILD and version == "1.0.0":
         notes = SODA_GUILD_1_0_0_NOTES
         verification = (
             "GitHub Actions 校验构建、自动化测试、JAR 元数据及 Java 字节码。"

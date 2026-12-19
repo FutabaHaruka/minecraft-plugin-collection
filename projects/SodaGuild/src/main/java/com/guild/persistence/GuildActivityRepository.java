@@ -438,6 +438,41 @@ public final class GuildActivityRepository {
         }).booleanValue();
     }
 
+    /**
+     * Parks a PENDING row that no longer matches the configured policy as
+     * {@link ActivityRewardState#UNCERTAIN}, keyed by its original record id, its original policy
+     * fingerprint and the PENDING state. The fingerprint is left untouched. Returns {@code true}
+     * only when this call moved the row out of PENDING; a concurrent claim or a second pass
+     * changes nothing.
+     */
+    public boolean parkPendingRewardItem(final String recordId, final String expectedPolicySignature,
+                                         final String detail) {
+        requireRecordId(recordId);
+        if (expectedPolicySignature == null || expectedPolicySignature.isEmpty()) {
+            throw new NullPointerException("expectedPolicySignature");
+        }
+        final String storedDetail = truncate(detail == null ? "reward policy changed; manual reconciliation required"
+                : detail);
+        return JdbcSupport.inTransaction(dataSource, new JdbcSupport.Transaction<Boolean>() {
+            @Override public Boolean run(Connection connection, DatabaseDialect dialect) throws SQLException {
+                PreparedStatement statement = connection.prepareStatement("UPDATE "
+                        + ActivitySchema.TABLE_REWARD_ITEMS + " SET state=?,detail=?,updated_at=?"
+                        + " WHERE record_id=? AND state=? AND policy_signature=?");
+                try {
+                    statement.setString(1, ActivityRewardState.UNCERTAIN.name());
+                    statement.setString(2, storedDetail);
+                    statement.setLong(3, System.currentTimeMillis());
+                    statement.setString(4, recordId);
+                    statement.setString(5, ActivityRewardState.PENDING.name());
+                    statement.setString(6, expectedPolicySignature);
+                    return Boolean.valueOf(statement.executeUpdate() == 1);
+                } finally {
+                    statement.close();
+                }
+            }
+        }).booleanValue();
+    }
+
     /** Releases a claim when the dispatcher confirms it did not call the external action. */
     public boolean releaseRewardItem(String recordId, String detail) {
         return finishClaim(recordId, ActivityRewardState.PENDING, detail);
@@ -584,6 +619,111 @@ public final class GuildActivityRepository {
             return readRewardItems(statement);
         } catch (SQLException exception) {
             throw new PersistenceException("Could not read guild activity reward items", exception);
+        }
+    }
+
+    /**
+     * Exact count and one page of reward items in the given states, ordered by
+     * {@code updated_at DESC, item_id DESC}. The offset is clamped to the counted total, so a far
+     * page costs at most one scan of the matching rows, and the page is read with a single
+     * {@code LIMIT ? OFFSET ?} supported by SQLite, MySQL, MariaDB and PostgreSQL alike.
+     */
+    public Page<ActivityRewardItem> listRewardItemsByStates(List<ActivityRewardState> states, long offset, int limit) {
+        if (states == null) {
+            throw new NullPointerException("states");
+        }
+        List<ActivityRewardState> unique = new ArrayList<ActivityRewardState>();
+        for (ActivityRewardState state : states) {
+            if (state == null) {
+                throw new NullPointerException("states contains null");
+            }
+            if (!unique.contains(state)) {
+                unique.add(state);
+            }
+        }
+        requireListLimit(limit);
+        if (unique.isEmpty()) {
+            return Page.empty();
+        }
+        final String in = placeholders(unique.size());
+        try (Connection connection = dataSource.getConnection()) {
+            long total = countRewardItemsByStates(connection, in, unique);
+            long from = Math.min(Math.max(0L, offset), total);
+            List<ActivityRewardItem> items = new ArrayList<ActivityRewardItem>(limit);
+            if (from < total) {
+                PreparedStatement statement = connection.prepareStatement(rewardItemSelect()
+                        + " WHERE state IN (" + in + ") ORDER BY updated_at DESC,item_id DESC LIMIT ? OFFSET ?");
+                try {
+                    bindStates(statement, 1, unique);
+                    statement.setInt(unique.size() + 1, limit);
+                    statement.setLong(unique.size() + 2, from);
+                    items = readRewardItems(statement);
+                } finally {
+                    statement.close();
+                }
+            }
+            return new Page<ActivityRewardItem>(items, total, from);
+        } catch (SQLException exception) {
+            throw new PersistenceException("Could not read guild activity reward items", exception);
+        }
+    }
+
+    private long countRewardItemsByStates(Connection connection, String in, List<ActivityRewardState> states)
+            throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement("SELECT COUNT(*) FROM "
+                + ActivitySchema.TABLE_REWARD_ITEMS + " WHERE state IN (" + in + ")")) {
+            bindStates(statement, 1, states);
+            try (ResultSet rows = statement.executeQuery()) {
+                return rows.next() ? rows.getLong(1) : 0L;
+            }
+        }
+    }
+
+    private static void bindStates(PreparedStatement statement, int start, List<ActivityRewardState> states)
+            throws SQLException {
+        int index = start;
+        for (ActivityRewardState state : states) {
+            statement.setString(index++, state.name());
+        }
+    }
+
+    private static String placeholders(int count) {
+        StringBuilder text = new StringBuilder(count * 2);
+        for (int index = 0; index < count; index++) {
+            if (index > 0) {
+                text.append(',');
+            }
+            text.append('?');
+        }
+        return text.toString();
+    }
+
+    /** One bounded page together with the exact total and the effective offset it was read at. */
+    public static final class Page<T> {
+        private final List<T> items;
+        private final long total;
+        private final long offset;
+
+        public Page(List<T> items, long total, long offset) {
+            this.items = items == null ? new ArrayList<T>() : items;
+            this.total = Math.max(0L, total);
+            this.offset = Math.max(0L, offset);
+        }
+
+        public static <T> Page<T> empty() {
+            return new Page<T>(new ArrayList<T>(), 0L, 0L);
+        }
+
+        public List<T> getItems() {
+            return items;
+        }
+
+        public long getTotal() {
+            return total;
+        }
+
+        public long getOffset() {
+            return offset;
         }
     }
 

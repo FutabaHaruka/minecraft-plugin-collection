@@ -149,7 +149,7 @@ public final class ActivityRewardDispatcher {
                 tally(report, held);
                 return CompletableFuture.completedFuture(null);
             }
-            return claim(recordId).thenCompose(claimed -> {
+            return claim(item).thenCompose(claimed -> {
                 if (!Boolean.TRUE.equals(claimed)) {
                     report.skipped++;
                     return CompletableFuture.completedFuture(null);
@@ -221,13 +221,18 @@ public final class ActivityRewardDispatcher {
         return result;
     }
 
-    /** Initiates the claim on the primary thread, because storage entry points require it. */
-    private CompletableFuture<Boolean> claim(final String recordId) {
+    /**
+     * Claims the item on the primary thread, passing the loaded item to the ledger so it can
+     * re-check the policy at the dispatch point. A ledger that only supports id claims inherits
+     * the default method and behaves as before.
+     */
+    private CompletableFuture<Boolean> claim(final ActivityLedgerPort.PendingReward item) {
         final CompletableFuture<Boolean> result = new CompletableFuture<Boolean>();
+        final String recordId = item.getRecordId();
         try {
             primaryThread.execute(() -> {
                 try {
-                    CompletableFuture<Boolean> claimed = ledger.claim(recordId);
+                    CompletableFuture<Boolean> claimed = ledger.claim(item);
                     if (claimed == null) {
                         result.complete(Boolean.FALSE);
                         return;

@@ -88,6 +88,15 @@ public interface ActivityLedgerPort {
      */
     CompletableFuture<Boolean> claim(String recordId);
 
+    /**
+     * Claims one loaded pending item. Implementations that store the approved policy with the item
+     * re-check it here, at the dispatch point, so a reward whose configuration changed after the
+     * item was loaded is never executed under the new template; a plain id claim is the default.
+     */
+    default CompletableFuture<Boolean> claim(PendingReward item) {
+        return claim(item.getRecordId());
+    }
+
     /** Stored day progress of one player. */
     final class DayState {
         private final long guildId;

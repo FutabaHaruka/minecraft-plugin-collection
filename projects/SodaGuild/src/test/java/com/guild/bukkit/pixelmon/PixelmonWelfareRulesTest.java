@@ -165,4 +165,128 @@ public class PixelmonWelfareRulesTest {
             }
         }
     }
+
+    @Test
+    public void eggCyclesCarryTheFractionSoSmallPercentsStillPayOut() {
+        // Five cycles at five percent is a quarter of a cycle per egg: the carry runs
+        // 25, 50, 75, 0 and every fourth egg loses one cycle. 20 eggs lose exactly 5.
+        long carry = 0L;
+        int totalReduction = 0;
+        int shortened = 0;
+        for (int egg = 1; egg <= 20; egg++) {
+            PixelmonWelfareRules.EggBonus bonus = PixelmonWelfareRules.eggCyclesWithCarry(5, 5, carry);
+            carry = bonus.carry();
+            totalReduction += 5 - bonus.cycles();
+            if (bonus.hasBonus()) shortened++;
+            assertTrue("carry stays in 0..99", carry >= 0L && carry <= PixelmonWelfareRules.MAX_EGG_CARRY);
+        }
+        assertEquals("twenty five-cycle eggs at five percent lose five cycles", 5, totalReduction);
+        assertEquals("five of twenty eggs are shortened", 5, shortened);
+        assertEquals(0L, carry);
+    }
+
+    @Test
+    public void eggCyclesFollowTheExpectedSequenceForAnOddPercent() {
+        // Twenty cycles at two percent: 20,20,19,20,19,20 - the reported real-world case.
+        long carry = 0L;
+        int[] expected = {20, 20, 19, 20, 19, 20};
+        for (int index = 0; index < expected.length; index++) {
+            PixelmonWelfareRules.EggBonus bonus = PixelmonWelfareRules.eggCyclesWithCarry(20, 2, carry);
+            assertEquals("egg " + (index + 1), expected[index], bonus.cycles());
+            carry = bonus.carry();
+        }
+    }
+
+    @Test
+    public void eggCyclesNeverRoundUpARemainderBelowOneCycle() {
+        // A single egg of five cycles at five percent has no whole cycle to lose yet.
+        PixelmonWelfareRules.EggBonus first = PixelmonWelfareRules.eggCyclesWithCarry(5, 5, 0L);
+        assertFalse(first.hasBonus());
+        assertEquals(5, first.cycles());
+        assertEquals(25L, first.carry());
+        long carry = first.carry();
+        // The fourth egg is the first one that loses a cycle: 25, 50, 75, 100 -> 0.
+        for (int egg = 2; egg <= 3; egg++) {
+            PixelmonWelfareRules.EggBonus quiet = PixelmonWelfareRules.eggCyclesWithCarry(5, 5, carry);
+            assertFalse("egg " + egg + " must not be shortened", quiet.hasBonus());
+            carry = quiet.carry();
+        }
+        assertEquals(75L, carry);
+        PixelmonWelfareRules.EggBonus fourth = PixelmonWelfareRules.eggCyclesWithCarry(5, 5, carry);
+        assertTrue(fourth.hasBonus());
+        assertEquals(4, fourth.cycles());
+        assertEquals(0L, fourth.carry());
+    }
+
+    @Test
+    public void eggCyclesKeepTheAtLeastOneCycleFloorAndPayTheExpectedTotal() {
+        // Two cycles at five percent is 0.1 cycle per egg: every tenth egg loses one
+        // cycle and lands on the floor, the rest stay at two. No egg ever goes below one.
+        long carry = 0L;
+        int totalReduction = 0;
+        for (int egg = 1; egg <= 100; egg++) {
+            PixelmonWelfareRules.EggBonus bonus = PixelmonWelfareRules.eggCyclesWithCarry(2, 5, carry);
+            carry = bonus.carry();
+            assertTrue("egg " + egg + " must stay at one or two cycles",
+                    bonus.cycles() >= PixelmonWelfareRules.MIN_EGG_CYCLES && bonus.cycles() <= 2);
+            totalReduction += 2 - bonus.cycles();
+            assertTrue("carry stays bounded, egg " + egg,
+                    carry >= 0L && carry <= PixelmonWelfareRules.MAX_EGG_CARRY);
+        }
+        // 100 two-cycle eggs at five percent owe 10 cycles of reduction: exactly one
+        // cycle off every tenth egg, never clipped below the one cycle floor.
+        assertEquals(10, totalReduction);
+        assertEquals(0L, carry);
+    }
+
+    @Test
+    public void eggCyclesFloorClipsOnlyTheExcessAndKeepsTheRestAsBoundedCarry() {
+        // A two-cycle egg with a full carry (99) at five percent: numerator 109 ->
+        // one cycle off leaves one, carry resets to the 9 remainder - never below one.
+        PixelmonWelfareRules.EggBonus floored = PixelmonWelfareRules.eggCyclesWithCarry(2, 5, 99L);
+        assertEquals(1, floored.cycles());
+        assertEquals(9L, floored.carry());
+        assertTrue(floored.hasBonus());
+        // A 100-cycle egg with an oversized carry is clamped before use and still loses
+        // only what the five percent cap allows on one egg.
+        PixelmonWelfareRules.EggBonus capped = PixelmonWelfareRules.eggCyclesWithCarry(100, 80, 10_000L);
+        assertEquals(95, capped.cycles());
+        assertTrue(capped.carry() >= 0L && capped.carry() <= PixelmonWelfareRules.MAX_EGG_CARRY);
+    }
+
+    @Test
+    public void eggCyclesCarrySurvivesEggsThatAreLeftAlone() {
+        // A one-cycle egg cannot be shortened, and the remainder from earlier eggs must
+        // not be thrown away by it.
+        PixelmonWelfareRules.EggBonus floored = PixelmonWelfareRules.eggCyclesWithCarry(1, 5, 75L);
+        assertFalse(floored.hasBonus());
+        assertEquals(1, floored.cycles());
+        assertEquals(75L, floored.carry());
+        // A disabled feature also leaves the carry untouched.
+        PixelmonWelfareRules.EggBonus disabled = PixelmonWelfareRules.eggCyclesWithCarry(20, 0, 60L);
+        assertEquals(20, disabled.cycles());
+        assertEquals(60L, disabled.carry());
+        // No cycle data: the carry waits for the next real egg.
+        PixelmonWelfareRules.EggBonus zero = PixelmonWelfareRules.eggCyclesWithCarry(0, 5, 80L);
+        assertEquals(0, zero.cycles());
+        assertFalse(zero.hasBonus());
+        assertEquals(80L, zero.carry());
+        PixelmonWelfareRules.EggBonus negative = PixelmonWelfareRules.eggCyclesWithCarry(-3, 5, 0L);
+        assertEquals(-3, negative.cycles());
+        assertFalse(negative.hasBonus());
+    }
+
+    @Test
+    public void eggCyclesWithCarryClampsTheConfiguredPercentAndOversizedCarry() {
+        // Eighty percent is capped at five: a 100-cycle egg loses exactly five cycles.
+        PixelmonWelfareRules.EggBonus capped = PixelmonWelfareRules.eggCyclesWithCarry(100, 80, 0L);
+        assertEquals(95, capped.cycles());
+        assertEquals(0L, capped.carry());
+        // An oversized carry is clamped before use and can never take more than the cap.
+        PixelmonWelfareRules.EggBonus huge = PixelmonWelfareRules.eggCyclesWithCarry(100, 5, 10_000L);
+        assertEquals(95, huge.cycles());
+        assertTrue(huge.carry() >= 0L && huge.carry() <= PixelmonWelfareRules.MAX_EGG_CARRY);
+        assertTrue(PixelmonWelfareRules.eggCyclesWithCarry(100, 0, 10_000L).carry()
+                <= PixelmonWelfareRules.MAX_EGG_CARRY);
+    }
 }
