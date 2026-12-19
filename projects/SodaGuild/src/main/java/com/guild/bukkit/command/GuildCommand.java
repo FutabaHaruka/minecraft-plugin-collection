@@ -621,8 +621,14 @@ public final class GuildCommand implements CommandExecutor, TabCompleter {
                         member == null ? "" : member.getRole());
             }
         } else if ("buff".equals(action)) {
-            if (args.length != 3 || !"reload".equalsIgnoreCase(args[2])) { usage(sender, "/guild admin buff reload"); return true; }
-            reloadBuffs(sender);
+            if (args.length != 3) { usage(sender, "/guild admin buff <reload|status>"); return true; }
+            if ("reload".equalsIgnoreCase(args[2])) {
+                reloadBuffs(sender);
+            } else if ("status".equalsIgnoreCase(args[2])) {
+                buffStatus(sender);
+            } else {
+                usage(sender, "/guild admin buff <reload|status>");
+            }
         } else if ("flush".equals(action)) {
             completeSender(sender, operations.flushStorage(), ignored -> sender.sendMessage("SodaGuild 已刷新存储。"));
         } else if ("dbcheck".equals(action) || "repair".equals(action)) {
@@ -642,6 +648,16 @@ public final class GuildCommand implements CommandExecutor, TabCompleter {
         return true;
     }
 
+    /** Prints the live buff diagnostics; the service reports its own state, nothing is assumed. */
+    private void buffStatus(CommandSender sender) {
+        if (buffs == null) {
+            messages.send(sender, "admin.buff-unavailable");
+            return;
+        }
+        messages.send(sender, "admin.buff-status-header");
+        sender.sendMessage(buffs.diagnostics());
+    }
+
     /** Asynchronous buff.yml reload; every outcome is reported on the primary thread. */
     private void reloadBuffs(final CommandSender sender) {
         if (buffs == null) {
@@ -650,9 +666,18 @@ public final class GuildCommand implements CommandExecutor, TabCompleter {
         }
         buffs.reloadAsync(new GuildBuffService.ReloadListener() {
             @Override public void onReloadResult(GuildBuffService.ReloadOutcome outcome, String detail) {
+                // The callback fires later on the primary thread, so the permission is checked
+                // again before anything is printed to the sender.
+                if (!sender.hasPermission("guild.admin")) {
+                    messages.send(sender, "error.no-permission");
+                    return;
+                }
                 switch (outcome) {
                     case SUCCESS:
                         messages.send(sender, "admin.buff-reload-success");
+                        // The applied configuration alone never proves the optional integration is
+                        // active, so the real state follows the success line.
+                        sender.sendMessage(buffs.diagnostics());
                         break;
                     case BUSY:
                         messages.send(sender, "admin.buff-reload-busy");
@@ -786,7 +811,7 @@ public final class GuildCommand implements CommandExecutor, TabCompleter {
         if (args.length == 2 && "member".equalsIgnoreCase(args[0])) return prefix(args[1], Arrays.asList("title", "nickname"));
         if (args.length == 2 && "settings".equalsIgnoreCase(args[0])) return prefix(args[1], Arrays.asList("invites", "notify"));
         if (args.length == 2 && "admin".equalsIgnoreCase(args[0])) return prefix(args[1], Arrays.asList("gui", "status", "flush", "buff", "dbcheck", "list", "info", "members", "player", "repair", "storage", "activity", "level", "experience", "delete"));
-        if (args.length == 3 && "admin".equalsIgnoreCase(args[0]) && "buff".equalsIgnoreCase(args[1])) return prefix(args[2], Arrays.asList("reload"));
+        if (args.length == 3 && "admin".equalsIgnoreCase(args[0]) && "buff".equalsIgnoreCase(args[1])) return prefix(args[2], Arrays.asList("reload", "status"));
         return Collections.emptyList();
     }
 

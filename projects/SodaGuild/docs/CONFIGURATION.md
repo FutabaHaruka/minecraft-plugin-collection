@@ -108,6 +108,8 @@ activity:
 
 公会经验在事务内按增量入账并计入成员贡献，先提交后外发金币、原版经验与命令。Vault 缺失、玩家离线或指定 OP 暂不可用时该项保留待发，不提前发放、不自动重放结果不明项。管理员可在活动对账页查询待发、失败与结果待核对项。
 
+玩家下次触发待发检查时，如果奖励已删除，或当前类型、金额、命令策略与账本不符，该项转为待核对（`UNCERTAIN`）。管理员可在 `/sodaguild admin gui` 的活动对账页查看原因。核对原始记录和外部系统流水前，请勿手动补发。
+
 ## 等级 BUFF
 
 `buff.yml` 的顶层 `enabled` 控制普通公会 BUFF。`levels` 使用精确等级匹配，支持 `POTION`、`COMMAND`、`BOTH`、`NONE`。直接配置的 `effects` 使用从零起算的增幅值，旧版 `potion.effects` 仍从一级起算。`command.commands` 和直接配置的 `commands` 支持 `%player%`、`%guild%`、`%level%`，仅由受信任的服主管理。
@@ -121,14 +123,14 @@ activity:
 | 配置项 | 预设效果 |
 | --- | --- |
 | `battle-experience` | 增加对战获得的宝可梦经验，糖果等其他来源保持原值。 |
-| `catch-combo-baseline` | 10 级把首次捕获后的连锁基础值设为 2，20 级设为 3。服务端须开启原生捕捉连锁。 |
+| `catch-combo-baseline` | 首次捕获的原生连锁为 1。10 级额外增加 2，20 级额外增加 3。服务端须开启原生捕捉连锁。 |
 | `capture-rate` | 提高普通捕获使用的球种倍率。 |
 | `breeding-speed` | 缩短牧场繁殖阶段等待。 |
 | `move-skill-cooldown` | 缩短野外招式冷却。 |
 | `extra-evs` | 小幅增加对战努力值，累积不足 1 的小数奖励，仍受 Pixelmon 原生上限约束。 |
-| `egg-hatching` | 缩短领取的牧场蛋孵化周期，至少保留 1 周期。 |
+| `egg-hatching` | 领取牧场蛋时按玩家累计不足整周期的减免，至少保留 1 周期。例如在 2% 档领取三枚各 20 周期的蛋，第三枚可减 1 周期。 |
 
-这些是保守预设。连锁基础值会影响达到服务器自定义连锁奖励阈值的速度。更改后执行 `/sodaguild admin buff reload`。缺少兼容的 Pixelmon 或 CatServer 事件桥时仍可使用普通公会 BUFF。
+更改后执行 `/sodaguild admin buff reload`，再用 `/sodaguild admin buff status` 检查桥接状态。触发对应行为后再次查看命中次数。配置加载成功不代表事件已经注册，事件命中也不能保证后续模组不会修改结果。缺少兼容的 Pixelmon 或 CatServer 事件桥时仍可使用普通公会 BUFF。
 
 旧版平铺语言文件会按原有的首个冒号解析，每个缺失条目回落到 SodaGuild 内置语言。旧文本中的具名占位符会保留，例如 `%name%`，可参照内置 `lang/zh_cn.yml` 改为相同条目的数字参数，例如 `{0}`。
 

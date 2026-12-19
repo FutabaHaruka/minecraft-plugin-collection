@@ -78,6 +78,8 @@ admin:
   buff-reload-busy: '&eBUFF 配置正在重新加载，请稍后再试。'
   buff-reload-success: '&aBUFF 配置已重新加载并应用。'
   buff-reload-failed: '&cBUFF 配置加载失败，已继续使用上次有效配置：{0}'
+  buff-status-header: '&6BUFF 诊断:'
+  buff-unavailable: '&eBUFF 服务未启用。'
   repair-report: '&e修复请求只生成完整性报告，未删除或修改任何数据。 healthy={0}, guilds={1}, members={2}, banks={3}, violations={4}'
 chat:
   format: '&8[&6{0}&8] &r{1}&7: &f{2}'

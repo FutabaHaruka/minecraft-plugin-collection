@@ -24,6 +24,15 @@ import java.util.concurrent.atomic.AtomicLong;
  */
 public final class PixelmonForgeListener implements Listener, EventExecutor {
 
+    /**
+     * Native event of the move skill cooldown hook. It is not listed in
+     * {@link PixelmonFeature} yet; the listener routes it to its own adapter entry point and
+     * never through {@link PixelmonNativeAdapter#handle}, so the rest of the event paths stay
+     * exactly as they are.
+     */
+    private static final String MOVE_SKILL_USE_EVENT =
+            "com.pixelmonmod.pixelmon.api.events.moveskills.UseMoveSkillEvent";
+
     private final PixelmonNativeAdapter adapter;
     private final Method getForgeEvent;
     private final Method isCanceled;
@@ -76,18 +85,31 @@ public final class PixelmonForgeListener implements Listener, EventExecutor {
         if (raw == null) return;
         try {
             PixelmonFeature feature = PixelmonFeature.of(raw.getClass());
+            // Reserved path for the move skill cooldown hook: a native UseMoveSkillEvent is
+            // observed before the unknown-feature return, never through handle(), so the
+            // rest of the event paths stay exactly as they are.
+            if (MOVE_SKILL_USE_EVENT.equals(raw.getClass().getName())) {
+                if (isCanceled != null && Boolean.TRUE.equals(isCanceled.invoke(raw))) {
+                    canceledEvents.incrementAndGet();
+                    return;
+                }
+                if (!adapter.isPrimaryThread()) {
+                    offThreadEvents.incrementAndGet();
+                    return;
+                }
+                lastEvent = raw.getClass().getName();
+                adapter.observeMoveSkill(raw, new Runnable() {
+                    @Override
+                    public void run() {
+                        appliedEvents.incrementAndGet();
+                        perFeature.get(PixelmonFeature.MOVE_SKILL_COOLDOWN).incrementAndGet();
+                    }
+                });
+                return;
+            }
             if (feature == null) return;
             lastEvent = raw.getClass().getName();
-            // A native event another plugin already cancelled is left exactly as it is.
-            if (isCanceled != null && Boolean.TRUE.equals(isCanceled.invoke(raw))) {
-                canceledEvents.incrementAndGet();
-                return;
-            }
-            // Gameplay writes stay on the server thread; a foreign thread is skipped, never queued.
-            if (!adapter.isPrimaryThread()) {
-                offThreadEvents.incrementAndGet();
-                return;
-            }
+            if (!passesGuards(raw)) return;
             if (adapter.handle(feature, raw)) {
                 appliedEvents.incrementAndGet();
                 perFeature.get(feature).incrementAndGet();
@@ -95,6 +117,23 @@ public final class PixelmonForgeListener implements Listener, EventExecutor {
         } catch (Throwable error) {
             record(error);
         }
+    }
+
+    /**
+     * Shared guards for the ordinary native events: a cancelled event another plugin
+     * already handled is left exactly as it is, and gameplay writes stay on the server
+     * thread (a foreign thread is skipped, never queued). Counts the outcome for diagnostics.
+     */
+    private boolean passesGuards(Object raw) throws Exception {
+        if (isCanceled != null && Boolean.TRUE.equals(isCanceled.invoke(raw))) {
+            canceledEvents.incrementAndGet();
+            return false;
+        }
+        if (!adapter.isPrimaryThread()) {
+            offThreadEvents.incrementAndGet();
+            return false;
+        }
+        return true;
     }
 
     private void record(Throwable error) {

@@ -2,7 +2,7 @@
 
 ## 自动化
 
-安装 Java 8 JDK 和 Maven，在项目目录执行 `mvn -B -ntp clean verify`。构建成功后，发布 JAR 位于 `target/SodaGuild-1.0.0.jar`。
+安装 Java 8 JDK 和 Maven，在项目目录执行 `mvn -B -ntp clean verify`。构建成功后，发布 JAR 位于 `target/SodaGuild-1.0.1.jar`。
 
 - `GuildName`：颜色/格式合法性、控制字符、颜色不同但 plain 名相同的标准化冲突。
 - `MemberTitle`：设置、颜色/格式、清除与默认回退。

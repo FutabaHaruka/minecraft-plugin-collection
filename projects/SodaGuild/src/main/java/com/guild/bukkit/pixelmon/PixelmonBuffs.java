@@ -36,6 +36,10 @@ public final class PixelmonBuffs {
     private PixelmonBuffRules rules;
     private PixelmonBridge bridge;
     private String status = "not started";
+    /** Last load failure summary, kept apart from the live status for diagnostics. */
+    private String lastError = "none";
+    /** Cap for a diagnostic error message, so a stack message cannot flood one line. */
+    private static final int MAX_ERROR_LENGTH = 160;
 
     public PixelmonBuffs(Plugin plugin, ToIntFunction<UUID> guildLevel, BooleanSupplier primaryThread) {
         if (plugin == null) throw new NullPointerException("plugin");
@@ -57,13 +61,15 @@ public final class PixelmonBuffs {
 
     /**
      * Applies a configuration. A null argument, or one with every feature off, unloads the
-     * bridge. A rejected configuration leaves the previous one in place.
+     * bridge. A configuration the bridge rejects never reports active; a broken listener
+     * registration is also reported as a failure instead of as plain "incompatible".
      */
     public synchronized void reload(PixelmonBuffSettings newSettings) {
         PixelmonBuffSettings effective = newSettings == null ? PixelmonBuffSettings.disabled() : newSettings;
         this.settings = effective;
         this.rules = new PixelmonBuffRules(effective, guildLevel);
         closeBridge();
+        lastError = "none";
         if (!effective.hasActiveFeature()) {
             status = "disabled by configuration";
             return;
@@ -83,11 +89,20 @@ public final class PixelmonBuffs {
                 }
             } else {
                 status = result.describe();
+                if (result == PixelmonBridge.Result.INCOMPATIBLE && candidate.getRegistrationFailures() > 0L) {
+                    // A rejected listener registration is a failure, never a quiet "incompatible".
+                    status = "bridge failure: listener registration failed";
+                    lastError = "listener registration failed";
+                    logger.warning("SodaGuild Pixelmon bridge could not register its listener; Pixelmon features stay off");
+                } else if (result == PixelmonBridge.Result.INCOMPATIBLE) {
+                    lastError = clean("incompatible: " + candidate.describeSkipped());
+                }
                 candidate.close();
             }
         } catch (Throwable error) {
             if (candidate != null) candidate.close();
-            status = "bridge failure: " + error.getClass().getSimpleName() + ": " + error.getMessage();
+            lastError = clean(error.getClass().getSimpleName() + ": " + error.getMessage());
+            status = "bridge failure: " + lastError;
             logger.log(Level.WARNING, "SodaGuild Pixelmon bridge failed to start; Pixelmon features stay off", error);
         }
     }
@@ -96,6 +111,7 @@ public final class PixelmonBuffs {
     public synchronized void close() {
         closeBridge();
         status = "closed";
+        lastError = "none";
     }
 
     private void closeBridge() {
@@ -113,5 +129,72 @@ public final class PixelmonBuffs {
     /** True when the Bukkit-ForgeEvent bridge is currently registered. */
     public synchronized boolean isActive() {
         return bridge != null;
+    }
+
+    /**
+     * One line report for operators: the real state of the bridge, each feature's
+     * switched and resolved state with its cumulative hit count, async-thread skips,
+     * error counters and the last hit or safe error summary. Never throws, and never
+     * reports a feature as on when the bridge failed to start or was not registered.
+     */
+    public synchronized String diagnostics() {
+        StringBuilder text = new StringBuilder("state=");
+        boolean active = isActive();
+        text.append(active ? "active" : "inactive");
+        text.append("; status=").append(clean(status));
+        if (!"none".equals(lastError)) text.append("; lastError=").append(lastError);
+        PixelmonBridge current = bridge;
+        PixelmonForgeListener listener = current == null ? null : current.getListener();
+        text.append("; features=");
+        for (PixelmonFeature feature : PixelmonFeature.values()) {
+            // "on" only for a feature the adapter really resolved on the live bridge.
+            boolean resolved = active && current.isFeatureActive(feature);
+            text.append(feature.setting().key()).append('=')
+                    .append(resolved ? "on" : "off")
+                    .append('(').append(listener == null ? 0L : listener.getApplied(feature)).append(") ");
+            if (feature == PixelmonFeature.MOVE_SKILL_COOLDOWN && resolved) {
+                // Short, filtered state of the late observer the cooldown chain depends on.
+                text.append("[late=").append(moveSkillState(current.getMoveSkillDiagnostics())).append("] ");
+            }
+        }
+        if (listener == null) {
+            text.append("; events=0 offThreadSkipped=0 errors=0 lastEvent=none");
+        } else {
+            text.append("; events=").append(listener.getWrapperEvents())
+                    .append(" applied=").append(listener.getAppliedEvents())
+                    .append(" offThreadSkipped=").append(listener.getOffThreadEvents())
+                    .append(" canceled=").append(listener.getCanceledEvents())
+                    .append(" errors=").append(listener.getCallbackErrors())
+                    .append("; lastEvent=").append(clean(listener.getLastEvent()))
+                    .append("; lastHitError=").append(clean(listener.getLastError()));
+        }
+        return text.toString();
+    }
+
+    /**
+     * Condenses the adapter's late observer message to a few known states, so a native
+     * exception text or class name never ends up in the operator-facing report.
+     */
+    private static String moveSkillState(String raw) {
+        if (raw == null) return "unknown";
+        String value = raw.toLowerCase();
+        if (value.contains("awaiting first use")) return "awaiting";
+        if (value.contains("installed")) return "installed";
+        if (value.contains("removed")) return "removed";
+        if (value.contains("closed")) return "closed";
+        if (value.contains("inactive")) return "inactive";
+        if (value.contains("unavailable") || value.contains("failed")) return "unavailable";
+        if (value.contains("not prepared") || value.contains("not installed")) return "not installed";
+        return "other";
+    }
+
+    /** Keeps a diagnostic value on one line and short enough for chat or console. */
+    private static String clean(String value) {
+        if (value == null) return "none";
+        String oneLine = value.replace('\r', ' ').replace('\n', ' ').trim();
+        if (oneLine.length() > MAX_ERROR_LENGTH) {
+            oneLine = oneLine.substring(0, MAX_ERROR_LENGTH - 3) + "...";
+        }
+        return oneLine;
     }
 }

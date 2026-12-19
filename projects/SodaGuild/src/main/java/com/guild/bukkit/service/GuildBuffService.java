@@ -96,6 +96,15 @@ public final class GuildBuffService implements BukkitGuildService.Observer {
     /** Receives every applied snapshot on the primary thread; failures must not escape. */
     public interface SnapshotListener {
         void onBuffSnapshotApplied(Snapshot snapshot);
+
+        /**
+         * Operator-facing state of the optional integration this listener drives. The default
+         * keeps every existing implementation source compatible and reports only that nothing is
+         * known, so no status line ever claims an integration is active without a real report.
+         */
+        default String diagnostics() {
+            return "state=unknown";
+        }
     }
 
     public static Snapshot readSnapshot(Path file) throws IOException {
@@ -151,6 +160,47 @@ public final class GuildBuffService implements BukkitGuildService.Observer {
         }
         Integer level = levels.get(playerId);
         return level == null ? 0 : level.intValue();
+    }
+
+    /**
+     * Operator-facing status of the buff service: the ordinary buff.yml switch, whether the
+     * service is running and the optional integration's own report (a missing bridge or a failed
+     * bridge start shows up there, and an integration that was never wired is reported as
+     * disabled). Never throws, so command output and the admin GUI can print it verbatim.
+     */
+    public String diagnostics() {
+        return describeState(running, configuration.isEnabled(), pixelmonDiagnostics(snapshotListener),
+                snapshotListenerFailing);
+    }
+
+    /** Composes the status line from plain values so it can be unit tested without a server. */
+    static String describeState(boolean running, boolean ordinaryEnabled, String pixelmon, boolean integrationFailing) {
+        StringBuilder text = new StringBuilder("普通BUFF=").append(ordinaryEnabled ? "启用" : "停用");
+        text.append("; 服务=").append(running ? "运行中" : "已停用");
+        if (integrationFailing) {
+            // A listener that already threw is never reported as active, whatever it claims: its
+            // own report is dropped instead of being printed next to the failure.
+            text.append("; Pixelmon=state=failed（集成回调失败，已停用）");
+        } else if (pixelmon == null) {
+            text.append("; Pixelmon=禁用（集成未接入）");
+        } else {
+            text.append("; Pixelmon=").append(pixelmon);
+        }
+        return text.toString();
+    }
+
+    /** A broken optional integration must never break the status output of the ordinary buffs. */
+    private static String pixelmonDiagnostics(SnapshotListener listener) {
+        if (listener == null) {
+            return null;
+        }
+        try {
+            String report = listener.diagnostics();
+            return report == null ? "state=unknown" : report;
+        } catch (RuntimeException | LinkageError failure) {
+            // Only the exception type is printed: a raw message may carry paths or credentials.
+            return "state=unavailable; reason=" + failure.getClass().getSimpleName();
+        }
     }
 
     /** Immediate grant on join; console commands still honour the interval across relogs. */

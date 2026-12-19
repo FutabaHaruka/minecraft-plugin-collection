@@ -211,10 +211,20 @@ public final class JdbcActivityLedgerPort implements ActivityLedgerPort {
         return operations.storageTask(() -> {
             ActivitySettings settings = settingsSource.get();
             List<PendingReward> pending = new ArrayList<PendingReward>();
+            if (settings == null || !settings.isEnabled()) {
+                // Module disabled: nothing is dispatched and nothing is parked; rows stay PENDING
+                // so a later re-enable with the same policy can still pay them.
+                return pending;
+            }
             for (ActivityRewardItem item : repository.listPendingItems(playerId, day, 256)) {
                 ActivitySettings.Reward reward = findReward(settings, item.getTierIndex(), item.getRewardId());
                 if (reward == null || toRewardType(reward.getType()) != item.getType()
+                        || !java.util.Objects.equals(storedAmount(reward), item.getAmount())
                         || !policySignature(reward).equals(item.getPolicySignature())) {
+                    // A row settled under a policy that is no longer configured must not be
+                    // executed under the new one, nor stay PENDING and block later rows.
+                    repository.parkPendingRewardItem(item.getRecordId(), item.getPolicySignature(),
+                            mismatchDetail(item, reward));
                     continue;
                 }
                 pending.add(new PendingReward(item.getRecordId(), item.getPlayerId(), item.getGuildId(),
@@ -224,12 +234,51 @@ public final class JdbcActivityLedgerPort implements ActivityLedgerPort {
         });
     }
 
+    private static String mismatchDetail(ActivityRewardItem item, ActivitySettings.Reward configured) {
+        if (configured == null) {
+            return "奖励项已从当前策略移除，禁止自动执行，需人工核对（record=" + item.getRecordId() + "）";
+        }
+        if (toRewardType(configured.getType()) != item.getType()) {
+            return "奖励类型已变更，禁止自动执行，需人工核对（record=" + item.getRecordId() + "）";
+        }
+        return "奖励策略已变更（金额或模板与结算时不一致），禁止自动执行，需人工核对（record="
+                + item.getRecordId() + "）";
+    }
+
     @Override
     public CompletableFuture<Boolean> claim(final String recordId) {
         if (recordId == null || recordId.isEmpty()) {
             return CompletableFuture.completedFuture(Boolean.FALSE);
         }
         return operations.storageTask(() -> Boolean.valueOf(repository.claimRewardItem(recordId)));
+    }
+
+    @Override
+    public CompletableFuture<Boolean> claim(final PendingReward item) {
+        if (item == null || item.getRecordId() == null || item.getRecordId().isEmpty()
+                || item.getReward() == null) {
+            return CompletableFuture.completedFuture(Boolean.FALSE);
+        }
+        return operations.storageTask(() -> {
+            ActivitySettings settings = settingsSource.get();
+            if (settings == null || !settings.isEnabled()) {
+                // Module disabled: never execute, and never park a row on account of the switch.
+                return Boolean.FALSE;
+            }
+            ActivitySettings.Reward configured = findReward(settings, item.getTier(), item.getReward().getId());
+            if (configured == null || !policySignature(configured).equals(policySignature(item.getReward()))) {
+                // The configuration changed after the item was loaded: never execute it. The row
+                // was settled under the item's own fingerprint, so that is the CAS guard.
+                repository.parkPendingRewardItem(item.getRecordId(), policySignature(item.getReward()),
+                        mismatchDetail(item.getRecordId()));
+                return Boolean.FALSE;
+            }
+            return Boolean.valueOf(repository.claimRewardItem(item.getRecordId()));
+        });
+    }
+
+    private static String mismatchDetail(String recordId) {
+        return "奖励策略已变更，原待发记录与当前策略不吻合，禁止自动执行，需人工核对（record=" + recordId + "）";
     }
 
     @Override
@@ -295,7 +344,7 @@ public final class JdbcActivityLedgerPort implements ActivityLedgerPort {
                 continue;
             }
             builder.reward(new ActivityRewardSpec(toRewardType(reward.getType()),
-                    reward.getType() == ActivitySettings.RewardType.COMMAND ? null : reward.getAmount(),
+                    storedAmount(reward),
                     reward.getId(), policySignature(reward)));
         }
         return builder.guildExperience(guildExperience).build();
@@ -340,9 +389,14 @@ public final class JdbcActivityLedgerPort implements ActivityLedgerPort {
         return new SettlementResult(outcome, result.getSettledTiers(), pending, detail);
     }
 
+    private static Long storedAmount(ActivitySettings.Reward reward) {
+        return reward.getType() == ActivitySettings.RewardType.COMMAND ? null : reward.getAmount();
+    }
+
     private static String policySignature(ActivitySettings.Reward reward) {
-        String policy = reward.getType().name() + '\n' + reward.getAmount() + '\n' + reward.getExecutor()
-                + '\n' + reward.getOpAccount() + '\n'
+        String policy = reward.getType().name() + '\n' + reward.getAmount() + '\n'
+                + (reward.getExecutor() == null ? "null" : reward.getExecutor().name()) + '\n'
+                + (reward.getOpAccount() == null ? "null" : reward.getOpAccount().toString()) + '\n'
                 + (reward.getCommand() == null ? "" : reward.getCommand().getRaw());
         byte[] digest;
         try {
